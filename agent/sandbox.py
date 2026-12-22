@@ -1,6 +1,7 @@
-"""Run a project's tests, inside Docker when it is available.
+"""Run a project's tests in a container.
 
-The folder passed in must be disposable: tests can write to it.
+Tests are the project's own code, so they only run directly on this machine when
+ZERRA_RUN_TESTS_LOCALLY is set. Neither way passes Zerra's credentials to them. The folder passed in must be disposable: tests can write to it.
 """
 
 from __future__ import annotations
@@ -19,6 +20,10 @@ logger = logging.getLogger(__name__)
 TIMEOUT_SECONDS = 300
 _LABEL = "zerra.sandbox=true"
 _DEPS = ".zerra-deps"
+_SAFE_ENVIRONMENT = (
+    "PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "TEMP", "TMP", "TMPDIR", "LANG", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR",
+)
 
 
 class TestStatus(str, Enum):
@@ -56,6 +61,11 @@ def docker_available() -> bool:
         return subprocess.run(["docker", "info"], capture_output=True, timeout=10, check=False).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def local_tests_allowed() -> bool:
+    """Whether tests may run on this machine without a container."""
+    return os.environ.get("ZERRA_RUN_TESTS_LOCALLY", "").lower() in ("1", "true", "yes")
 
 
 def plan_tests(folder: Path) -> TestPlan | None:
@@ -98,7 +108,7 @@ def _execute(command: list[str], folder: Path) -> TestOutcome:
     try:
         result = subprocess.run(
             command, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=TIMEOUT_SECONDS, check=False, env={**os.environ, "CI": "true"},
+            timeout=TIMEOUT_SECONDS, check=False, env={**{name: os.environ[name] for name in _SAFE_ENVIRONMENT if name in os.environ}, "CI": "true"},
         )
     except FileNotFoundError:
         return TestOutcome(TestStatus.NOT_RUN, f"{command[0]} is not installed")
@@ -122,9 +132,11 @@ def run_tests(folder: Path) -> TestOutcome:
             if installed.status != TestStatus.PASSED:
                 return TestOutcome(TestStatus.NOT_RUN, "The project's dependencies could not be installed")
         outcome = _execute(_docker_command(plan, folder, plan.test, network=False), folder)
+    elif not local_tests_allowed():
+        return TestOutcome(TestStatus.NOT_RUN, "Docker is not available to run them safely")
     else:
         if plan.test[0] == "npm" and not (folder / "node_modules").is_dir():
-            return TestOutcome(TestStatus.NOT_RUN, "Dependencies are not installed and Docker is not available")
+            return TestOutcome(TestStatus.NOT_RUN, "Dependencies are not installed")
         command = [sys.executable, *plan.test[1:]] if plan.test[0] == "python" else plan.test
         if os.name == "nt" and command[0] == "npm":
             command = ["npm.cmd", *command[1:]]

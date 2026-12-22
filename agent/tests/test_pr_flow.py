@@ -277,3 +277,19 @@ def test_webhook_queues_a_pull_request_once(monkeypatch):
     config, pull = queued[0]
     assert (config.branch, config.target_paths, pull.number) == ("refs/pull/9/head", ["app.py"], 9)
     assert len(queued) == 1
+
+
+def test_project_tests_never_see_credentials(tmp_path, monkeypatch):
+    from agent import sandbox
+
+    monkeypatch.setattr(sandbox, "docker_available", lambda: False)
+    monkeypatch.setenv("GITHUB_TOKEN", "do-not-leak")
+    (tmp_path / "test_env.py").write_text("import os\ndef test_env():\n    assert 'GITHUB_TOKEN' not in os.environ\n")
+    assert sandbox.run_tests(tmp_path).status == TestStatus.NOT_RUN
+    monkeypatch.setenv("ZERRA_RUN_TESTS_LOCALLY", "true")
+    outcome = sandbox.run_tests(tmp_path)
+    assert outcome.status == TestStatus.PASSED, outcome.detail
+    (tmp_path / "test_env.py").write_text("def test_env():\n    assert False\n")
+    assert sandbox.run_tests(tmp_path).status == TestStatus.FAILED
+    (tmp_path / "test_env.py").unlink()
+    assert sandbox.run_tests(tmp_path).detail == "No tests were found"
