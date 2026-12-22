@@ -91,7 +91,8 @@ rules:
     title: "OS Command Injection (child_process)"
     description: "child_process.exec() runs shell commands. User input in the command string enables injection."
     severity: critical
-    pattern: '(?:child_process|require\s*\(\s*["\x27]child_process["\x27]\s*\))\s*\.\s*exec\s*\('
+    # The second half finds a destructured exec() whose command is built from parts.
+    pattern: '(?:child_process|require\s*\(\s*["\x27]child_process["\x27]\s*\))\s*\.\s*exec(?:Sync)?\s*\(|(?<![.\w])exec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|["\x27][^"\x27]*["\x27]\s*\+|\w+\s*\+)'
     languages: [javascript, typescript]
     cwe_id: "CWE-78"
     fix_hint: "Use child_process.execFile() or spawn() with an arguments array instead."

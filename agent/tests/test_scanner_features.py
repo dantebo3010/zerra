@@ -67,6 +67,28 @@ def test_configuration_rules(tmp_path, name, content, rule):
     assert len(match) == 1 and match[0].vulnerability_type.value == "misconfig"
 
 
+@pytest.mark.parametrize(("name", "line", "found"), [
+    ("a.js", 'exec("ping -c 1 " + req.query.host, done);', True),
+    ("a.ts", "const out = execSync(`ping ${host}`);", True),
+    ("a.js", 'require("child_process").execSync(command);', True),
+    ("a.js", 'exec("ls -la", done);', False),
+    ("a.js", 'const match = /a+/.exec("text " + value);', False),
+])
+def test_javascript_command_injection(tmp_path, name, line, found):
+    rules = [f.rule_id for f in scan(write(tmp_path, {name: line + "\n"})).findings]
+    assert ("zerra/js/command-injection-exec" in rules) is found
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    ("RUN curl https://example.com/setup.sh | sh", True),
+    ("RUN curl https://example.com/file | sha256sum", False),
+])
+def test_piping_a_download_into_a_shell(tmp_path, line, found):
+    content = f"FROM python:3.13\n{line}\nUSER app\n"
+    rules = [f.rule_id for f in scan(write(tmp_path, {"Dockerfile": content})).findings]
+    assert ("zerra/generic/shell-curl-pipe-bash" in rules) is found
+
+
 def test_safe_configuration_is_quiet(tmp_path):
     write(tmp_path, {
         "Dockerfile": "FROM python:3.13\nARG API_TOKEN\nUSER 1000\n",

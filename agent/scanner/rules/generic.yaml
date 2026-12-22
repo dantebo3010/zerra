@@ -87,8 +87,8 @@ rules:
     title: "Curl Pipe to Bash"
     description: "Piping curl output directly to bash/sh is dangerous — the script could be tampered with."
     severity: medium
-    pattern: 'curl\s.*\|\s*(?:bash|sh|sudo\s+bash|sudo\s+sh)'
-    languages: [shell]
+    pattern: 'curl\s.*\|\s*(?:bash|sh|sudo\s+bash|sudo\s+sh)\b'
+    languages: [shell, docker]
     cwe_id: "CWE-494"
     fix_hint: "Download the script first, verify its checksum, then execute."
     confidence: 0.8
