@@ -11,6 +11,7 @@ import pathspec
 
 DEFAULT_EXCLUDED_DIRS = (
     ".git", "node_modules", "vendor", "__pycache__", "dist", "build", ".next", "venv", ".venv",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
 )
 IGNORE_FILE = ".zerraignore"
 
