@@ -45,3 +45,6 @@ venv/
 
 # Reference materials
 reference/
+*.db-shm
+*.db-wal
+.vercel/
