@@ -24,3 +24,25 @@ def test_a_wrong_key_never_overwrites_the_vault(monkeypatch):
     monkeypatch.delenv("ZERRA_VAULT_KEY")
     assert vault.get("keep-me") == "value"
     vault.delete("keep-me")
+
+
+def test_a_repository_uses_its_own_token_then_the_shared_one(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "from-environment")
+    assert vault.get_github_token("https://github.com/O/Repo") == "from-environment"
+    vault.set("GITHUB_TOKEN", "from-settings-page")
+    assert vault.get_github_token("https://github.com/o/repo") == "from-settings-page"
+    assert not vault.has_github_token("https://github.com/o/repo")
+
+    vault.set_github_token("https://github.com/o/repo.git", "own")
+    for address in ("https://github.com/O/Repo", "https://github.com/o/repo/", "https://github.com/o/repo.git"):
+        assert vault.get_github_token(address) == "own" and vault.has_github_token(address)
+    vault.delete_github_token("https://github.com/o/repo")
+    assert not vault.has_github_token("https://github.com/o/repo.git")
+    vault.delete("GITHUB_TOKEN")
+
+
+def test_tokens_saved_by_older_versions_still_work():
+    vault.set("github-token:github.com/o/old.git", "old")
+    assert vault.get_github_token("https://github.com/o/old") == "old"
+    vault.delete_github_token("https://github.com/o/old")
+    assert not vault.has_github_token("https://github.com/o/old")

@@ -72,9 +72,7 @@ def _require_finding(finding_id: str) -> Finding:
 
 
 def _resolve_token(explicit: str | None, repo_url: str) -> str:
-    if explicit:
-        return explicit
-    return vault.get_github_token(repo_url) or vault.get("GITHUB_TOKEN") or ""
+    return explicit or vault.get_github_token(repo_url) or ""
 
 
 def _fix_payload(fix: FixSuggestion) -> dict:
