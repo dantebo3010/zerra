@@ -327,3 +327,24 @@ def test_command_line_formats_and_exit_codes(tmp_path, capsys):
     assert main(["scan", str(project), "--format", "sarif", "--output", str(output)]) == 0
     assert json.loads(output.read_text())["version"] == "2.1.0"
     assert main(["scan", str(tmp_path / "missing")]) == 2
+
+
+# ── Settings files ────────────────────────────────────────────────────────────
+
+AWS_KEY = "AKIA" + "QWERTYUIOPASDF12"
+GENERATED = "u8Zk3" + "QpL0vXw7RtY2nBc9DfG4"
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    (f"AWS_ACCESS_KEY_ID={AWS_KEY}", True),
+    (f"export SESSION_SECRET={GENERATED}", True),
+    (f"SESSION_SECRET={GENERATED}", True),
+    ("SESSION_SECRET=${SESSION_SECRET}", False),
+    ("API_TOKEN=your-token-Goes-Here-2026-Abcdef", False),
+    ("TOKEN_FILE=/run/Secrets/Api2/TokenForTheWorker", False),
+    ("API_TOKEN=", False),
+])
+def test_unquoted_values_in_env_files(tmp_path, line, found):
+    findings = scan(write(tmp_path, {".env": line + "\n"})).findings
+    assert bool(findings) is found
+    assert all(value not in finding.code_snippet for finding in findings for value in (AWS_KEY, GENERATED))

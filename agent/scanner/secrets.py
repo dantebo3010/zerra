@@ -32,7 +32,7 @@ _PATTERNS: list[SecretPattern] = [
     # AWS
     SecretPattern(
         name="AWS Access Key ID",
-        pattern=re.compile(r"(?<![A-Za-z0-9/+=])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9/+=])"),
+        pattern=re.compile(r"(?<![A-Za-z0-9/+])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9/+=])"),
         severity=Severity.CRITICAL,
         description="AWS access key ID detected — can provide access to AWS resources",
     ),
@@ -213,7 +213,7 @@ _NAMED_SECRET = re.compile(
     re.IGNORECASE,
 )
 _UNQUOTED_SECRET = re.compile(
-    r"""^(\s*-?\s*[\w.-]*(?:password|passwd|secret|token|api_?key)[\w-]*\s*[:=]\s*)(?![{$%<"'\s])([^\s#]{4,})\s*$""",
+    r"""^(\s*(?:export\s+)?-?\s*[\w.-]*(?:password|passwd|secret|token|api_?key)[\w-]*\s*[:=]\s*)(?![{$%<"'\s])([^\s#]{4,})\s*$""",
     re.IGNORECASE,
 )
 
@@ -245,6 +245,20 @@ def _extract_high_entropy_strings(line: str) -> list[str]:
         and not token.startswith(("sha256-", "sha384-", "sha512-"))
         and (named or not _is_encoded_uuid(token))
     ]
+
+
+def _is_settings_file(path: Path) -> bool:
+    """Whether a file holds ``NAME=value`` lines without quotes, like .env."""
+    return path.name.startswith(".env") or path.suffix.lower() in (".env", ".ini", ".cfg", ".conf", ".properties")
+
+
+def _unquoted_secrets(line: str) -> list[str]:
+    """The generated-looking value of a credential in a settings file."""
+    match = _UNQUOTED_SECRET.match(line)
+    value = match.group(2) if match else ""
+    if not _looks_generated(value) or value.startswith("/") or "://" in value or _PLACEHOLDER.search(value):
+        return []
+    return [value]
 
 
 def _mask(value: str) -> str:
@@ -287,6 +301,7 @@ def scan_file_for_secrets(
         return []
 
     relative = file_path.relative_to(repo_root).as_posix()
+    settings_file = _is_settings_file(file_path)
     findings: list[Finding] = []
 
     def report(number: int, line: str, **details: Any) -> None:
@@ -315,6 +330,8 @@ def scan_file_for_secrets(
                 )
             continue
         tokens = _extract_high_entropy_strings(line) if use_entropy else []
+        if use_entropy and not tokens and settings_file:
+            tokens = _unquoted_secrets(line)
         if tokens:
             report(
                 number, line, title="High-Entropy Secret Candidate", severity=Severity.MEDIUM,
