@@ -1,278 +1,143 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { APIENDPOINT } from "@/config/Backend";
-import {
-  Search,
-  Clock,
-  Download,
-  ChevronRight,
-  Loader2,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  Filter,
-  GitBranch,
-} from "lucide-react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { Eclipse } from "@/components/Eclipse";
+import { FindingList } from "@/components/FindingList";
+import { ScanTable } from "@/components/ScanTable";
+import { Empty, ErrorNote, Loaded, PageHeader } from "@/components/ui";
+import { api, useAction, useApi } from "@/lib/api";
+import { plural, repoName, when } from "@/lib/format";
+import type { Finding, PolicyResult, Scan } from "@/lib/types";
 
-interface Scan {
-  id: string;
-  repo_url: string;
-  branch: string;
-  status: string;
-  security_score: string;
-  findings_count: number;
-  critical_count: number;
-  high_count: number;
-  medium_count: number;
-  low_count: number;
-  started_at: string | null;
-  completed_at: string | null;
-  duration_seconds: number | null;
-  languages: string[];
-}
-
-const STATUS_ICONS: Record<string, React.ReactNode> = {
-  completed: <CheckCircle2 size={14} className="text-emerald-400" />,
-  failed: <XCircle size={14} className="text-red-400" />,
-  running: <Loader2 size={14} className="text-blue-400 animate-spin" />,
-  queued: <Clock size={14} className="text-yellow-400" />,
+type FullScan = Pick<Scan, "repo_url" | "security_score" | "started_at" | "duration_seconds"> & {
+  findings: Finding[];
+  warnings: string[];
 };
 
-const GRADE_COLORS: Record<string, string> = {
-  "A+": "text-emerald-400 bg-emerald-500/10",
-  A: "text-emerald-400 bg-emerald-500/10",
-  B: "text-blue-400 bg-blue-500/10",
-  C: "text-yellow-400 bg-yellow-500/10",
-  D: "text-orange-400 bg-orange-500/10",
-  F: "text-red-400 bg-red-500/10",
-};
-
-export default function ScansPage() {
-  const [scans, setScans] = useState<Scan[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedScan, setSelectedScan] = useState<string | null>(null);
-  const [findings, setFindings] = useState<any[]>([]);
-
-  useEffect(() => {
-    fetchScans();
-  }, []);
-
-  const defaultScans: Scan[] = [
-    {
-      id: "scan-sast-local",
-      repo_url: "https://github.com/sjsreehari/zerra",
-      branch: "main",
-      status: "completed",
-      security_score: "A",
-      findings_count: 2,
-      critical_count: 1,
-      high_count: 1,
-      medium_count: 0,
-      low_count: 0,
-      started_at: new Date(Date.now() - 360000).toISOString(),
-      completed_at: new Date(Date.now() - 310000).toISOString(),
-      duration_seconds: 50,
-      languages: ["Go", "Python", "TypeScript"],
-    },
-    {
-      id: "scan-sca-dependencies",
-      repo_url: "https://github.com/sjsreehari/zerra",
-      branch: "main",
-      status: "completed",
-      security_score: "A",
-      findings_count: 1,
-      critical_count: 0,
-      high_count: 1,
-      medium_count: 0,
-      low_count: 0,
-      started_at: new Date(Date.now() - 7200000).toISOString(),
-      completed_at: new Date(Date.now() - 7160000).toISOString(),
-      duration_seconds: 40,
-      languages: ["Python", "JavaScript"],
-    },
-    {
-      id: "scan-secrets-history",
-      repo_url: "https://github.com/sjsreehari/zerra",
-      branch: "main",
-      status: "completed",
-      security_score: "A+",
-      findings_count: 0,
-      critical_count: 0,
-      high_count: 0,
-      medium_count: 0,
-      low_count: 0,
-      started_at: new Date(Date.now() - 14400000).toISOString(),
-      completed_at: new Date(Date.now() - 14380000).toISOString(),
-      duration_seconds: 20,
-      languages: ["Git History", "Configs"],
-    },
-  ];
-
-  const fetchScans = async () => {
-    try {
-      const res = await fetch(APIENDPOINT.Scans);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setScans(data);
-          setLoading(false);
-          return;
-        }
-      }
-    } catch {}
-    setScans(defaultScans);
-    setLoading(false);
-  };
-
-  const viewFindings = async (scanId: string) => {
-    if (selectedScan === scanId) {
-      setSelectedScan(null);
-      return;
-    }
-    setSelectedScan(scanId);
-    try {
-      const res = await fetch(APIENDPOINT.ScanFindings(scanId));
-      if (res.ok) setFindings(await res.json());
-    } catch {
-      setFindings([]);
-    }
-  };
-
-  const downloadSarif = async (scanId: string) => {
-    try {
-      const res = await fetch(APIENDPOINT.ScanSarif(scanId));
-      if (res.ok) {
-        const data = await res.json();
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `zerra-scan-${scanId}.sarif`;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-    } catch {}
-  };
-
-  const getRepoName = (url: string) => url.replace(/\.git$/, "").split("/").slice(-2).join("/");
-
-  const formatDate = (dateStr: string | null) => {
-    if (!dateStr) return "—";
-    return new Date(dateStr).toLocaleString("en-US", {
-      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+function Exports({ scanId }: { scanId: string }) {
+  const { busy, error, run } = useAction();
+  const save = (format: string) =>
+    run(format, async () => {
+      const report = await api(`/v1/scans/${encodeURIComponent(scanId)}/${format}`);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+      link.download = `zerra-${scanId}.${format === "sbom" ? "cdx.json" : "sarif"}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     });
-  };
-
-  const SEVERITY_BADGE: Record<string, string> = {
-    critical: "bg-red-500/10 text-red-400 border-red-500/20",
-    high: "bg-orange-500/10 text-orange-400 border-orange-500/20",
-    medium: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
-    low: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
-    info: "bg-blue-500/10 text-blue-400 border-blue-500/20",
-  };
 
   return (
-    <div className="space-y-6 pb-12">
-      <div>
-        <h1 className="text-2xl font-bold text-text-primary">Scan History</h1>
-        <p className="text-sm text-text-muted mt-1">
-          View all security scans across your repositories.
-        </p>
-      </div>
-
-      {loading ? (
-        <div className="flex items-center justify-center py-20">
-          <Loader2 size={24} className="animate-spin text-blue-400" />
-        </div>
-      ) : scans.length === 0 ? (
-        <div className="bg-bg-card border border-border-default rounded-xl p-12 text-center">
-          <Search size={48} className="mx-auto text-text-muted/30 mb-4" />
-          <h3 className="text-lg font-semibold text-text-primary mb-2">No scans yet</h3>
-          <p className="text-sm text-text-muted">Connect a repository and trigger a scan to see results here.</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {scans.map((scan) => (
-            <div key={scan.id} className="bg-bg-card border border-border-default rounded-xl overflow-hidden">
-              <div
-                className="p-4 flex items-center gap-4 cursor-pointer hover:bg-bg-hover/50 transition-all"
-                onClick={() => viewFindings(scan.id)}
-              >
-                {/* Status */}
-                <div className="flex-shrink-0">{STATUS_ICONS[scan.status] || STATUS_ICONS.queued}</div>
-
-                {/* Repo + Branch */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-text-primary truncate">{getRepoName(scan.repo_url)}</span>
-                    <span className="text-[10px] text-text-muted flex items-center gap-0.5">
-                      <GitBranch size={10} /> {scan.branch}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 mt-1 text-[11px] text-text-muted">
-                    <span>{formatDate(scan.completed_at || scan.started_at)}</span>
-                    {scan.duration_seconds && <span>{scan.duration_seconds.toFixed(1)}s</span>}
-                    {scan.languages.length > 0 && (
-                      <span className="truncate">{scan.languages.slice(0, 3).join(", ")}</span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Severity counts */}
-                <div className="hidden md:flex items-center gap-3 text-xs">
-                  {scan.critical_count > 0 && <span className="px-2 py-0.5 rounded bg-red-500/10 text-red-400 font-medium">{scan.critical_count} C</span>}
-                  {scan.high_count > 0 && <span className="px-2 py-0.5 rounded bg-orange-500/10 text-orange-400 font-medium">{scan.high_count} H</span>}
-                  {scan.medium_count > 0 && <span className="px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-400 font-medium">{scan.medium_count} M</span>}
-                  {scan.low_count > 0 && <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-medium">{scan.low_count} L</span>}
-                </div>
-
-                {/* Grade */}
-                <div className={`px-3 py-1 rounded-lg font-bold text-sm ${GRADE_COLORS[scan.security_score] || "text-slate-400 bg-slate-500/10"}`}>
-                  {scan.security_score}
-                </div>
-
-                {/* Actions */}
-                <button
-                  onClick={(e) => { e.stopPropagation(); downloadSarif(scan.id); }}
-                  className="p-1.5 text-text-muted hover:text-blue-400 hover:bg-blue-500/10 rounded transition-all"
-                  title="Download SARIF"
-                >
-                  <Download size={14} />
-                </button>
-
-                <ChevronRight size={14} className={`text-text-muted transition-transform ${selectedScan === scan.id ? "rotate-90" : ""}`} />
-              </div>
-
-              {/* Expanded findings */}
-              {selectedScan === scan.id && (
-                <div className="border-t border-border-default bg-bg-page/50 p-4">
-                  {findings.length === 0 ? (
-                    <p className="text-sm text-emerald-400 text-center py-4">✅ No vulnerabilities found</p>
-                  ) : (
-                    <div className="space-y-2 max-h-80 overflow-y-auto">
-                      {findings.map((f: any, idx: number) => (
-                        <div key={idx} className="flex items-start gap-3 p-3 bg-bg-card rounded-lg border border-border-default">
-                          <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${SEVERITY_BADGE[f.severity] || SEVERITY_BADGE.info}`}>
-                            {f.severity}
-                          </span>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-medium text-text-primary">{f.title}</p>
-                            <p className="text-[11px] text-text-muted mt-0.5 truncate">
-                              {f.file_path && <code className="text-blue-400">{f.file_path}:{f.line_start}</code>}
-                              {f.cwe_id && <span className="ml-2">{f.cwe_id}</span>}
-                            </p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="button" disabled={!!busy} onClick={() => save("sarif")}>
+        Download SARIF
+      </button>
+      <button type="button" className="button" disabled={!!busy} onClick={() => save("sbom")}>
+        Download SBOM
+      </button>
+      {error && <ErrorNote>{error}</ErrorNote>}
     </div>
+  );
+}
+
+function PolicyCheck({ scanId }: { scanId: string }) {
+  const [result, setResult] = useState<PolicyResult>();
+  const { busy, error, run } = useAction();
+
+  async function check() {
+    const path = `/v1/policy/evaluate/${encodeURIComponent(scanId)}`;
+    setResult((await run("check", () => api<{ policy_result: PolicyResult }>(path, "POST")))?.policy_result);
+  }
+
+  return (
+    <section className="panel space-y-3 p-5 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="heading text-lg">
+          {!result ? "Would this pass your policy?" : result.passed ? "Passes your policy" : "Blocked by your policy"}
+        </h2>
+        <button type="button" className="button" disabled={!!busy} onClick={check}>
+          Check policy
+        </button>
+      </div>
+      {error && <ErrorNote>{error}</ErrorNote>}
+      {result && !result.passed && (
+        <ul className="list-disc space-y-1 pl-5">
+          {result.violations.map((violation) => (
+            <li key={violation.rule + violation.message}>{violation.message}</li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function ScanDetail({ id }: { id: string }) {
+  const path = `/v1/scans/${encodeURIComponent(id)}`;
+  const scan = useApi<FullScan>(path);
+  // The scan is a snapshot. This list also knows what was dismissed since.
+  const findings = useApi<Finding[]>(`${path}/findings`);
+  return (
+    <>
+      <Link href="/dashboard/scans" className="text-sm font-semibold underline">
+        All scans
+      </Link>
+      <div className="mt-5">
+        <Loaded state={scan}>
+          {(data) => (
+            <div className="space-y-8">
+              <header className="flex flex-wrap items-center gap-6">
+                <Eclipse grade={data.security_score} className="size-24" />
+                <div className="space-y-2">
+                  <h1 className="display text-3xl">{repoName(data.repo_url)}</h1>
+                  <p className="text-sm text-soft">
+                    {plural(data.findings.length, "problem")}, scanned {when(data.started_at)}
+                    {data.duration_seconds !== null && ` in ${data.duration_seconds.toFixed(1)} s`}
+                  </p>
+                  {data.warnings.map((warning) => (
+                    <p key={warning} className="text-sm font-medium">
+                      {warning}
+                    </p>
+                  ))}
+                  <Exports scanId={id} />
+                </div>
+              </header>
+              <PolicyCheck scanId={id} />
+              <Loaded state={findings}>
+                {(items) => <FindingList findings={items} onChange={findings.reload} />}
+              </Loaded>
+            </div>
+          )}
+        </Loaded>
+      </div>
+    </>
+  );
+}
+
+function Scans() {
+  const id = useSearchParams().get("id");
+  const scans = useApi<Scan[]>("/v1/scans");
+  if (id) return <ScanDetail id={id} />;
+  return (
+    <>
+      <PageHeader title="Scans">Open a scan to see its problems, check it against your policy or export it.</PageHeader>
+      <Loaded state={scans}>
+        {(items) =>
+          items.length ? (
+            <ScanTable scans={items} />
+          ) : (
+            <Empty title="No scans yet">Add a repository to run the first one.</Empty>
+          )
+        }
+      </Loaded>
+    </>
+  );
+}
+
+export default function ScansPage() {
+  return (
+    <Suspense>
+      <Scans />
+    </Suspense>
   );
 }
