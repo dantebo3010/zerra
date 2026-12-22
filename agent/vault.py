@@ -98,6 +98,8 @@ def _derive_key(master: bytes, salt: bytes) -> bytes:
         r=_SCRYPT_R,
         p=_SCRYPT_P,
         dklen=_KEY_LEN,
+        # scrypt needs 128 * N * r bytes (128 MB here). OpenSSL allows 32 MB by default.
+        maxmem=256 * _SCRYPT_N * _SCRYPT_R,
     )
 
 
@@ -160,8 +162,16 @@ def _get_master_secret() -> bytes:
     return master
 
 
+class VaultError(RuntimeError):
+    """The vault file exists but cannot be read."""
+
+
 def _file_load() -> dict[str, str]:
-    """Load and decrypt the vault file."""
+    """Load and decrypt the vault file.
+
+    Raises VaultError rather than returning an empty vault, because the next
+    write would then replace every stored credential.
+    """
     if not _VAULT_FILE.exists():
         return {}
     try:
@@ -173,8 +183,7 @@ def _file_load() -> dict[str, str]:
         plaintext = AESGCM(key).decrypt(nonce, ciphertext, None)
         return json.loads(plaintext.decode("utf-8"))
     except Exception as exc:
-        logger.error("Failed to decrypt vault file: %s", exc)
-        return {}
+        raise VaultError(f"Could not decrypt {_VAULT_FILE}. Check ZERRA_VAULT_KEY and the secret and salt files.") from exc
 
 
 def _file_save(data: dict[str, str]) -> None:
@@ -296,6 +305,12 @@ class CredentialVault:
         """Store a GitHub token for a repo URL."""
         normalized = repo_url.rstrip("/").lower().replace("https://", "").replace("http://", "")
         self.set(f"github-token:{normalized}", token)
+
+
+    def delete_github_token(self, repo_url: str) -> None:
+        """Forget the GitHub token of a repo URL."""
+        normalized = repo_url.rstrip("/").lower().replace("https://", "").replace("http://", "")
+        self.delete(f"github-token:{normalized}")
 
 
 # ── Module-level singleton ─────────────────────────────────────────────────
