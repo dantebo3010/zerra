@@ -45,7 +45,7 @@ def validate_target(raw: str) -> str:
     """Return a safe scan target, or raise an HTTP error."""
     target = raw.strip()
     if _GIT_URL.match(target):
-        return target
+        return target.rstrip("/").removesuffix(".git")
     if "://" in target or target.startswith(("-", "git@")):
         raise HTTPException(status_code=400, detail="Repository URL must start with https://")
     return str(resolve_local_folder(target))

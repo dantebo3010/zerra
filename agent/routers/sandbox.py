@@ -1,25 +1,24 @@
-"""Docker sandbox status."""
+"""Docker sandbox used to test fixes."""
 
 from fastapi import APIRouter
 
-from agent.sandbox import _check_docker, get_sandbox
+from agent.sandbox import cleanup_stale_containers, docker_available
 
 router = APIRouter(tags=["sandbox"])
 
 
 @router.get("/v1/sandbox/status")
 def sandbox_status():
-    """Check if Docker sandbox is available for patch verification."""
-    available = _check_docker()
+    """Say where the tests for a fix will run."""
+    available = docker_available()
     return {
         "available": available,
-        "message": "Docker is ready for patch verification sandboxing" if available
-                   else "Docker not found — install Docker Desktop to enable sandbox verification",
+        "message": "Fixes are tested in an isolated container." if available
+                   else "Docker is not available, so fixes are tested on this machine.",
     }
 
 
 @router.post("/v1/sandbox/cleanup")
 def sandbox_cleanup():
-    """Remove any stale Zerra sandbox containers."""
-    removed = get_sandbox().cleanup_stale_containers()
-    return {"removed_containers": removed}
+    """Remove leftover sandbox containers."""
+    return {"removed_containers": cleanup_stale_containers()}

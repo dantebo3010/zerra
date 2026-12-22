@@ -1,18 +1,22 @@
 """GitHub webhooks. Every request must carry a valid signature."""
 
+import asyncio
 import json
+import logging
 import re
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from agent.core.targets import validate_target
+from agent.core.scanning import PullRequestRef
 from agent.db.database import get_db
+from agent.integrations.github_client import GitHubClient
 from agent.integrations.webhook_handler import parse_webhook
 from agent.queue import scan_queue
 from agent.scanner.models import ScanConfig, ScanMode
 from agent.vault import vault
 from agent.webhook_security import verify_github_signature
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["webhooks"])
 
 
@@ -45,17 +49,36 @@ async def github_webhook(
     results = []
     for event in parse_webhook(event_type, payload):
         repo = monitored.get(event.repo_full_name.lower())
-        if repo is None:
+        # Deleted branches and tag pushes have nothing to scan.
+        if repo is None or not repo["auto_scan"] or event.deleted or not event.branch:
             continue
-        job = await scan_queue.enqueue(
-            ScanConfig(
-                repo_url=validate_target(event.repo_url or repo["url"]),
-                branch=event.branch or repo.get("branch", "main"),
-                commit_sha=event.commit_sha,
-                mode=ScanMode(repo.get("scan_mode") or "standard"),
-                github_token=repo.get("github_token") or vault.get_github_token(repo["url"]),
-            ),
-            repo_id=repo["id"],
+        if event.event_type == "push" and event.branch != (
+            repo["branch"] or (payload.get("repository") or {}).get("default_branch")
+        ):
+            continue
+        token = repo.get("github_token") or vault.get_github_token(repo["url"])
+        config = ScanConfig(
+            repo_url=repo["url"], branch=event.branch, commit_sha=event.commit_sha,
+            mode=ScanMode(repo.get("scan_mode") or "standard"), github_token=token,
         )
+        pull_request = None
+        if event.pr_number and event.commit_sha:
+            pull_request = PullRequestRef(
+                full_name=event.repo_full_name, number=event.pr_number, head_sha=event.commit_sha,
+                base_branch=event.base_branch,
+            )
+            config.target_paths = await asyncio.to_thread(_changed_files, pull_request, token)
+            config.mode = ScanMode.QUICK if config.target_paths else config.mode
+        job = await scan_queue.enqueue(config, repo_id=repo["id"], pull_request=pull_request)
         results.append({"repo": event.repo_full_name, "job_id": job.id, "status": "queued"})
     return {"event": event_type, "processed": len(results), "results": results}
+
+
+def _changed_files(pull_request: PullRequestRef, token: str | None) -> list[str]:
+    """Files a pull request changes. An empty list means "scan everything"."""
+    owner, _, repo = pull_request.full_name.partition("/")
+    try:
+        return GitHubClient(token or "").list_pr_files(owner, repo, pull_request.number)
+    except RuntimeError:
+        logger.warning("Could not list the files of a pull request, so the whole repository will be scanned")
+        return []

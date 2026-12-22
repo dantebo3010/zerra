@@ -6,7 +6,6 @@ triggers appropriate scan workflows.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, Optional
 
@@ -24,6 +23,8 @@ class WebhookEvent(BaseModel):
     branch: Optional[str] = None
     commit_sha: Optional[str] = None
     pr_number: Optional[int] = None
+    base_branch: Optional[str] = None
+    deleted: bool = False
     sender: Optional[str] = None       # GitHub username
     changed_files: list[str] = Field(default_factory=list)
 
@@ -47,6 +48,7 @@ def parse_push_event(payload: dict[str, Any]) -> WebhookEvent:
         repo_url=repo.get("clone_url", ""),
         branch=branch,
         commit_sha=payload.get("after"),
+        deleted=bool(payload.get("deleted")),
         sender=payload.get("sender", {}).get("login"),
         changed_files=list(set(changed)),
     )
@@ -62,8 +64,10 @@ def parse_pull_request_event(payload: dict[str, Any]) -> WebhookEvent:
         event_type="pull_request",
         action=payload.get("action"),
         repo_full_name=repo.get("full_name", ""),
-        repo_url=head.get("repo", {}).get("clone_url", repo.get("clone_url", "")),
-        branch=head.get("ref"),
+        repo_url=repo.get("clone_url", ""),
+        # Works for forks too: GitHub keeps this ref in the base repository.
+        branch=f"refs/pull/{pr.get('number')}/head",
+        base_branch=pr.get("base", {}).get("ref"),
         commit_sha=head.get("sha"),
         pr_number=pr.get("number"),
         sender=payload.get("sender", {}).get("login"),
@@ -109,59 +113,3 @@ def parse_webhook(event_type: str, payload: dict[str, Any]) -> list[WebhookEvent
     else:
         logger.debug("Ignoring webhook event type: %s", event_type)
         return []
-
-
-def format_scan_comment(
-    scan_result: Any,
-    pr_url: str | None = None,
-) -> str:
-    """Format a scan result as a GitHub PR/commit comment in Markdown."""
-    from agent.scanner.models import ScanResult
-
-    if not isinstance(scan_result, ScanResult):
-        return "⚠️ Scan result format error"
-
-    grade_emoji = {
-        "A+": "🏆", "A": "✅", "B": "👍", "C": "⚠️", "D": "🟠", "F": "🔴"
-    }
-    emoji = grade_emoji.get(scan_result.security_score, "❓")
-
-    lines = [
-        f"## {emoji} Zerra Security Scan — Grade: **{scan_result.security_score}**",
-        "",
-        f"**Status:** {scan_result.status.value} | "
-        f"**Files:** {scan_result.files_scanned} | "
-        f"**Duration:** {scan_result.duration_seconds:.1f}s" if scan_result.duration_seconds else "",
-        "",
-        "### Finding Summary",
-        "",
-        f"| 🔴 Critical | 🟠 High | 🟡 Medium | 🟢 Low |",
-        f"|:-----------:|:-------:|:---------:|:------:|",
-        f"| {scan_result.critical_count} | {scan_result.high_count} | "
-        f"{scan_result.medium_count} | {scan_result.low_count} |",
-        "",
-    ]
-
-    if scan_result.findings:
-        lines.append("### Top Findings")
-        lines.append("")
-        for f in sorted(scan_result.findings, key=lambda x: x.severity.value)[:10]:
-            severity_badge = {
-                "critical": "🔴", "high": "🟠", "medium": "🟡",
-                "low": "🟢", "info": "🔵"
-            }.get(f.severity.value, "❓")
-            location = f"`{f.file_path}:{f.line_start}`" if f.file_path else "N/A"
-            lines.append(f"- {severity_badge} **{f.title}** — {location}")
-
-        if len(scan_result.findings) > 10:
-            lines.append(f"\n*...and {len(scan_result.findings) - 10} more findings*")
-    else:
-        lines.append("✅ **No security issues found!**")
-
-    lines.extend([
-        "",
-        "---",
-        "*Powered by [Zerra Security Scanner](https://github.com/sjsreehari/zerra)*",
-    ])
-
-    return "\n".join(lines)

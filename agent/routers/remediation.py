@@ -38,7 +38,7 @@ class ApplyFixRequest(BaseModel):
     repo_path: str = Field(..., description="Local clone to patch")
     github_repo_url: str = Field(..., description="Repository to open the pull request on")
     github_token: str = ""
-    branch: str = "main"
+    branch: str | None = None
     run_tests: bool = True
 
 
@@ -54,7 +54,7 @@ class AnalyzeRequest(BaseModel):
     target: str = Field(..., description="Local folder or GitHub repository URL")
     github_repo_url: str = Field("", description="Repository for PRs and issues")
     github_token: str = Field("", description="Uses the vault or GITHUB_TOKEN when empty")
-    branch: str = "main"
+    branch: str | None = None
     mode: ScanMode = ScanMode.STANDARD
     enable_sast: bool = True
     enable_secrets: bool = True

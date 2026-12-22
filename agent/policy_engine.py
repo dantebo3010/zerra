@@ -178,11 +178,11 @@ class PolicyEngine:
         suppressions = self._config.get("suppressions", [])
 
         # Apply suppressions to get effective findings
-        effective = [f for f in result.findings if not _is_suppressed(f, suppressions)]
+        effective = [f for f in result.open_findings if not _is_suppressed(f, suppressions)]
 
         # ── Grade check ──────────────────────────────────────────────────
         min_grade = policy.get("min_grade", "D")
-        actual_grade = result.security_score
+        actual_grade = result.model_copy(update={"findings": effective}).security_score
         if _grade_worse_than(actual_grade, min_grade):
             violations.append(PolicyViolation(
                 rule="min_grade",
@@ -193,6 +193,14 @@ class PolicyEngine:
         # ── Count thresholds ─────────────────────────────────────────────
         critical = sum(1 for f in effective if f.severity == Severity.CRITICAL)
         high = sum(1 for f in effective if f.severity == Severity.HIGH)
+
+        medium = sum(1 for f in effective if f.severity == Severity.MEDIUM)
+        max_medium = policy.get("max_medium")
+        if max_medium is not None and medium > max_medium:
+            violations.append(PolicyViolation(
+                rule="max_medium",
+                message=f"Found {medium} MEDIUM findings (max allowed: {max_medium})",
+            ))
 
         max_critical = policy.get("max_critical", 99)
         max_high = policy.get("max_high", 99)
@@ -213,7 +221,10 @@ class PolicyEngine:
 
         # ── Secrets gate ─────────────────────────────────────────────────
         if policy.get("fail_on_new_secrets", False):
-            secrets = [f for f in effective if f.vulnerability_type.value == "secret"]
+            secrets = [
+                f for f in effective
+                if f.vulnerability_type.value == "secret" and f.metadata.get("is_new") is not False
+            ]
             if secrets:
                 violations.append(PolicyViolation(
                     rule="fail_on_new_secrets",

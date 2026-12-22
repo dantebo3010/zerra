@@ -15,6 +15,7 @@ from agent.core.state import (
     metrics,
     recommendation_service,
     recommendations,
+    remember,
     risk_cards,
     threat_hunter,
 )
@@ -55,6 +56,7 @@ def investigate(risk_card_id: str):
         raise HTTPException(404, "risk card not found")
     result = threat_hunter.investigate(card)
     investigations[risk_card_id] = result
+    remember("investigation", risk_card_id, {"id": risk_card_id, "result": result.model_dump(mode="json")})
     return result
 
 
@@ -65,6 +67,7 @@ def recommend_policy(risk_card_id: str):
         raise HTTPException(404, "risk card not found")
     recommendation = recommendation_service.propose(card)
     recommendations[recommendation.id] = recommendation
+    remember("recommendation", recommendation.id, recommendation)
     return recommendation
 
 
@@ -78,6 +81,8 @@ def approve_policy(recommendation_id: str):
         engine.policy_engine.add_policy(active)
         recommendation = recommendation.model_copy(update={"policy": active, "approved": True})
         recommendations[recommendation_id] = recommendation
+        remember("recommendation", recommendation_id, recommendation)
+        remember("policy", active.id, active)
     return recommendation
 
 
@@ -109,6 +114,7 @@ def create_policy(payload: CreatePolicyPayload):
         version=payload.version,
     )
     engine.policy_engine.add_policy(pol)
+    remember("policy", pol.id, pol)
     return pol.model_dump()
 
 
@@ -117,6 +123,7 @@ def delete_policy(policy_id: str):
     removed = engine.policy_engine.remove_policy(policy_id)
     if not removed:
         raise HTTPException(404, f"Policy '{policy_id}' not found")
+    remember("policy", policy_id, {"id": policy_id, "deleted": True})
     return {"status": "deleted", "policy_id": policy_id}
 
 
@@ -137,7 +144,9 @@ def get_identities():
 @router.post("/v1/identities/{identity_id}/revoke")
 def revoke(identity_id: str):
     try:
-        return engine.registry.revoke(identity_id)
+        identity = engine.registry.revoke(identity_id)
+        remember("revocation", identity_id, {"id": identity_id, "revoked": True})
+        return identity
     except KeyError as error:
         raise HTTPException(404, str(error)) from error
 
@@ -145,7 +154,9 @@ def revoke(identity_id: str):
 @router.post("/v1/identities/{identity_id}/restore")
 def restore(identity_id: str):
     try:
-        return engine.registry.restore(identity_id)
+        identity = engine.registry.restore(identity_id)
+        remember("revocation", identity_id, {"id": identity_id, "revoked": False})
+        return identity
     except KeyError as error:
         raise HTTPException(404, str(error)) from error
 

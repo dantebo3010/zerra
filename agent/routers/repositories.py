@@ -1,23 +1,23 @@
 """Monitored repositories."""
 
-import logging
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from agent.core.state import get_notifier, scanner
+from agent.core.scanning import execute_scan
 from agent.core.targets import validate_ref, validate_target
 from agent.db.database import get_db
-from agent.scanner.models import ScanConfig, ScanMode, ScanResult
+from agent.scanner.models import ScanConfig, ScanMode
+from agent.vault import vault
 
-logger = logging.getLogger(__name__)
 router = APIRouter(tags=["repositories"])
 
 
 class RepoCreate(BaseModel):
     url: str
-    branch: str = "main"
+    branch: str | None = None
     auto_scan: bool = True
     scan_mode: ScanMode = ScanMode.STANDARD
     github_token: str | None = None
@@ -42,33 +42,24 @@ def require_repo(repo_id: str) -> dict[str, Any]:
 
 def config_for_repo(repo: dict[str, Any], trigger: ScanTrigger | None = None) -> ScanConfig:
     """Build a scan configuration from a stored repository and optional overrides."""
-    branch = (trigger.branch if trigger else None) or repo.get("branch") or "main"
+    branch = (trigger.branch if trigger else None) or repo.get("branch") or None
     mode = (trigger.mode if trigger else None) or ScanMode(repo.get("scan_mode") or "standard")
     return ScanConfig(
         repo_url=validate_target(repo["url"]),
         branch=validate_ref(branch),
         mode=mode,
-        github_token=repo.get("github_token"),
+        github_token=repo.get("github_token") or vault.get_github_token(repo["url"]),
     )
-
-
-async def run_and_store(config: ScanConfig) -> ScanResult:
-    """Run a scan, save it, and notify. A failed notification never fails the scan."""
-    result = await scanner.scan_async(config)
-    get_db().save_scan(result)
-    try:
-        get_notifier().notify_scan_complete(result)
-    except Exception:
-        logger.warning("Could not send scan notification", exc_info=True)
-    return result
 
 
 @router.post("/v1/repos")
 def register_repo(body: RepoCreate):
-    """Register a repository for monitoring."""
-    repo = body.model_dump(mode="json")
+    """Register a repository for monitoring. A token goes to the vault, not the database."""
+    repo = body.model_dump(mode="json", exclude={"github_token"})
     repo["url"] = validate_target(body.url)
-    validate_ref(body.branch)
+    repo["branch"] = validate_ref(body.branch) or ""
+    if body.github_token:
+        vault.set_github_token(repo["url"], body.github_token)
     return public_repo(get_db().save_repo(repo))
 
 
@@ -103,16 +94,16 @@ def get_repo(repo_id: str):
 @router.delete("/v1/repos/{repo_id}")
 def remove_repo(repo_id: str):
     """Stop monitoring a repository."""
-    if not get_db().delete_repo(repo_id):
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repo = require_repo(repo_id)
+    get_db().delete_repo(repo_id)
+    vault.delete_github_token(repo["url"])
     return {"status": "deleted", "id": repo_id}
 
 
 @router.post("/v1/repos/{repo_id}/scan")
 async def trigger_scan(repo_id: str, body: ScanTrigger | None = None):
     """Scan a registered repository and wait for the result."""
-    result = await run_and_store(config_for_repo(require_repo(repo_id), body))
-    get_db().update_repo_last_scan(repo_id, result.id)
+    result = await asyncio.to_thread(execute_scan, config_for_repo(require_repo(repo_id), body))
     return {
         "scan_id": result.id,
         "status": result.status.value,
