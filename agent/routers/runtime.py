@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
-from agent.contracts import CallEvent, DecisionResponse, Policy, PolicyStatus
+from agent.contracts import CallEvent, DecisionResponse, Identity, Policy, PolicyStatus
 from agent.core.state import (
     engine,
     evaluate,
@@ -136,9 +136,18 @@ def incident_report(risk_card_id: str):
     return render_markdown(card, investigation)
 
 
+def _identities() -> list[Identity]:
+    """Every identity with its trust score after its latest call."""
+    scores = {identity.id: engine.trust_store.get_score(identity.id) for identity in engine.registry.list_identities()}
+    return [
+        identity if scores[identity.id] is None else identity.model_copy(update={"trust_score": scores[identity.id]})
+        for identity in engine.registry.list_identities()
+    ]
+
+
 @router.get("/v1/identities")
 def get_identities():
-    return engine.registry.list_identities()
+    return _identities()
 
 
 @router.post("/v1/identities/{identity_id}/revoke")
@@ -163,15 +172,13 @@ def restore(identity_id: str):
 
 @router.get("/v1/trust-scores")
 def get_trust_scores():
-    identities = engine.registry.list_identities()
-    scores = []
-    for identity in identities:
-        trust_data = engine.trust_store.get_score(identity.id) if hasattr(engine.trust_store, 'get_score') else None
-        scores.append({
+    return [
+        {
             "identity_id": identity.id,
-            "identity_type": identity.type.value if hasattr(identity.type, 'value') else str(identity.type),
+            "identity_type": identity.type.value,
             "display_name": identity.display_name or identity.id,
-            "trust_score": trust_data if isinstance(trust_data, (int, float)) else identity.trust_score,
+            "trust_score": identity.trust_score,
             "is_revoked": identity.is_revoked,
-        })
-    return scores
+        }
+        for identity in _identities()
+    ]
