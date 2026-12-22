@@ -75,11 +75,12 @@ class EngineReport:
 def _parse_owner_repo(repo_url: str) -> tuple[str, str]:
     """Extract owner and repository name from a GitHub URL or ``owner/repo``."""
     match = re.fullmatch(
-        r"(?:https?://github\.com/|git@github\.com:)?([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?", repo_url.strip(),
+        r"(?:https?://github\.com/|git@github\.com:)?([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,104})/?", repo_url.strip(),
     )
-    if not match:
+    name = match.group(2).removesuffix(".git") if match else ""
+    if not match or not name:
         raise ValueError(f"Not a GitHub repository: {repo_url}")
-    return match.group(1), match.group(2)
+    return match.group(1), name
 
 
 def _apply_patch_locally(repo_path: Path, fix: FixSuggestion) -> tuple[bool, str]:
