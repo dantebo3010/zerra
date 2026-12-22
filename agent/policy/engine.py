@@ -25,6 +25,8 @@ class PolicyEngine:
         self._policies = list(default_policies() if policies is None else policies)
 
     def add_policy(self, policy: Policy) -> None:
+        """Add a policy, or replace the one with the same ID."""
+        self.remove_policy(policy.id)
         self._policies.append(policy)
 
     def remove_policy(self, policy_id: str) -> bool:
