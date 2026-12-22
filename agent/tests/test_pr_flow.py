@@ -145,7 +145,8 @@ def test_dismissal_lasts_and_covers_only_that_finding(repository):
     client = TestClient(app)
     first = scan(clone)
     target = next(f for f in first.findings if f.file_path == "x.py")
-    assert client.post(f"/v1/findings/{target.id}/dismiss", json={"reason": "test data"}).json()["status"] == "false_positive"
+    assert client.post(f"/v1/findings/{target.id}/dismiss", json={"reason": "  short    "}).status_code == 422
+    assert client.post(f"/v1/findings/{target.id}/dismiss", json={"reason": "only test data"}).json()["status"] == "false_positive"
 
     # Lines may move and the same rule may match elsewhere.
     (clone / "x.py").write_text("\n\neval(data)\n")
@@ -154,7 +155,7 @@ def test_dismissal_lasts_and_covers_only_that_finding(repository):
     status = {f.file_path: f.status.value for f in second.findings}
     assert (status["x.py"], status["y.py"]) == ("false_positive", "open")
     assert len(second.open_findings) == len(second.findings) - 1
-    assert any(item["reason"] == "test data" for item in client.get("/v1/dismissals").json())
+    assert any(item["reason"] == "only test data" for item in client.get("/v1/dismissals").json())
 
     moved = next(f for f in second.findings if f.file_path == "x.py")
     assert client.post(f"/v1/findings/{moved.id}/restore").json()["status"] == "open"

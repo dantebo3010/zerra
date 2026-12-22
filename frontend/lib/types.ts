@@ -74,6 +74,7 @@ export interface Stats {
   total_medium: number;
   total_low: number;
   overall_grade: string | null;
+  average_days_open: number | null;
 }
 
 export type Trend = Pick<

@@ -41,6 +41,15 @@ export default function OverviewPage() {
                 <p className="text-sm text-soft">
                   In {plural(data.total_repos, "repository", "repositories")}. The grade is that of the weakest one.
                 </p>
+                {data.average_days_open !== null && (
+                  <p className="text-sm text-soft">
+                    Problems are fixed or dismissed after{" "}
+                    <strong className="text-ink">
+                      {data.average_days_open < 1 ? "less than a day" : plural(data.average_days_open, "day")}
+                    </strong>{" "}
+                    on average.
+                  </p>
+                )}
                 <Link href="/dashboard/findings" className="button button-primary">
                   Review findings
                 </Link>

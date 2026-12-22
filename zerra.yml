@@ -30,7 +30,8 @@ block_rules:
 # Suppression rules — known false positives or accepted risks
 # Each suppression can target a rule_id, file_path, or both.
 # Add `expires: "YYYY-MM-DD"` to auto-remove after a date.
-suppressions:
-  - rule_id: "zerra/python/sql-injection-fstring"
-    file_path: "agent/db/database.py"
-    reason: "Only table, column and condition names written in that file are inserted. Values are parameters."
+# For example:
+#   - rule_id: "zerra/python/weak-hash-md5"
+#     file_path: "scripts/checksum.py"
+#     reason: "Compares downloads, not used for passwords."
+suppressions: []

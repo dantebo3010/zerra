@@ -31,6 +31,31 @@ _LATEST_SCANS = """
     ) WHERE position = 1
 """
 
+_LIST_FINDINGS = f"""
+    SELECT * FROM findings
+    WHERE (scan_id = :scan_id OR (:scan_id IS NULL AND scan_id IN ({_LATEST_SCANS})))
+        AND (:severity IS NULL OR severity = :severity) AND (:repo_url IS NULL OR repo_url = :repo_url)
+    ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+        WHEN 'low' THEN 3 ELSE 4 END, file_path, line_start LIMIT :limit
+"""
+
+# Columns added after the first release, so that older databases keep working.
+_ADDED_COLUMNS = (
+    ("scans", "pull_request", "ALTER TABLE scans ADD COLUMN pull_request INTEGER"),
+    ("findings", "fingerprint", "ALTER TABLE findings ADD COLUMN fingerprint TEXT"),
+    ("findings", "metadata_json", "ALTER TABLE findings ADD COLUMN metadata_json TEXT"),
+    ("findings", "confidence", "ALTER TABLE findings ADD COLUMN confidence REAL"),
+    ("findings", "references_json", "ALTER TABLE findings ADD COLUMN references_json TEXT"),
+    ("findings", "package_name", "ALTER TABLE findings ADD COLUMN package_name TEXT"),
+    ("findings", "package_version", "ALTER TABLE findings ADD COLUMN package_version TEXT"),
+    ("findings", "fixed_version", "ALTER TABLE findings ADD COLUMN fixed_version TEXT"),
+    ("findings", "cve_id", "ALTER TABLE findings ADD COLUMN cve_id TEXT"),
+)
+
+
+def _days(start: str, end: str) -> float:
+    return max((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 86400, 0.0)
+
 
 class ZerraDatabase:
     """Thread-safe SQLite database manager for Zerra."""
@@ -149,18 +174,9 @@ class ZerraDatabase:
                 CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
                 CREATE INDEX IF NOT EXISTS idx_findings_repo_url ON findings(repo_url);
             """)
-            self._add_missing_columns(conn, "scans", {"pull_request": "INTEGER"})
-            self._add_missing_columns(conn, "findings", {
-                "fingerprint": "TEXT", "metadata_json": "TEXT", "confidence": "REAL", "references_json": "TEXT",
-                "package_name": "TEXT", "package_version": "TEXT", "fixed_version": "TEXT", "cve_id": "TEXT",
-            })
-
-    @staticmethod
-    def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
-        present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
-        for name, kind in columns.items():
-            if name not in present:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            for table, column, statement in _ADDED_COLUMNS:
+                if not conn.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", (table, column)).fetchone():
+                    conn.execute(statement)
 
     # ──────────────────────────────────────────────────────────
     # Repositories
@@ -325,24 +341,11 @@ class ZerraDatabase:
         Without ``scan_id`` this covers the latest scan of each repository, so
         scanning twice does not list the same problem twice.
         """
-        conditions, params = ["1 = 1"], []
-        if scan_id:
-            conditions.append("scan_id = ?")
-            params.append(scan_id)
-        else:
-            conditions.append(f"scan_id IN ({_LATEST_SCANS})")
-        if severity:
-            conditions.append("severity = ?")
-            params.append(severity.lower())
-        if repo_url:
-            conditions.append("repo_url = ?")
-            params.append(repo_url)
         with self._get_conn() as conn:
-            rows = conn.execute(f"""
-                SELECT * FROM findings WHERE {' AND '.join(conditions)}
-                ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-                    WHEN 'low' THEN 3 ELSE 4 END, file_path, line_start LIMIT ?
-            """, (*params, limit)).fetchall()
+            rows = conn.execute(_LIST_FINDINGS, {
+                "scan_id": scan_id or None, "severity": severity.lower() if severity else None,
+                "repo_url": repo_url or None, "limit": limit,
+            }).fetchall()
         results = []
         for row in rows:
             item = dict(row)
@@ -464,11 +467,46 @@ class ZerraDatabase:
                for name in ("critical", "high", "medium", "low")},
             # The lowest grade of any repository, or None before the first scan.
             "overall_grade": worst,
+            "average_days_open": self.average_days_open(),
             "recent_scans": [{
                 "id": row["id"], "repo_url": row["repo_url"], "grade": row["security_score"],
                 "findings": row["findings_count"], "completed_at": row["completed_at"],
             } for row in recent],
         }
+
+    def average_days_open(self) -> Optional[float]:
+        """Average days from first seeing a problem until it was fixed or dismissed.
+
+        None until one is closed. A problem that comes back starts again. Scans
+        are compared only with others of the same branch and depth.
+        """
+        with self._get_conn() as conn:
+            scans = conn.execute(
+                "SELECT id, repo_url, branch, mode, started_at FROM scans "
+                "WHERE status = 'completed' AND pull_request IS NULL ORDER BY started_at").fetchall()
+            found: dict[str, dict[str, str]] = {}
+            for row in conn.execute("SELECT scan_id, fingerprint, status FROM findings WHERE fingerprint IS NOT NULL"):
+                found.setdefault(row["scan_id"], {})[row["fingerprint"]] = row["status"]
+            dismissed_at = {(row["repo_url"], row["fingerprint"]): row["created_at"]
+                            for row in conn.execute("SELECT repo_url, fingerprint, created_at FROM dismissals")}
+        first_seen: dict[tuple, str] = {}
+        closed: dict[tuple, float] = {}
+        previous: dict[tuple, dict[str, str]] = {}
+        for scan in scans:
+            series = (scan["repo_url"], scan["branch"], scan["mode"])
+            now = found.get(scan["id"], {})
+            for name, status in previous.get(series, {}).items():
+                if name not in now:
+                    since = first_seen.pop((*series, name))
+                    if status == FindingStatus.OPEN.value:
+                        closed[(*series, name, scan["id"])] = _days(since, scan["started_at"])
+            for name, status in now.items():
+                since = first_seen.setdefault((*series, name), scan["started_at"])
+                decided = dismissed_at.get((scan["repo_url"], name))
+                if status != FindingStatus.OPEN.value and decided:
+                    closed[(*series, name, "dismissed")] = _days(since, decided)
+            previous[series] = now
+        return round(sum(closed.values()) / len(closed), 1) if closed else None
 
     def get_trends(self, days: int = 30, repo_url: Optional[str] = None) -> list[dict[str, Any]]:
         """Findings by severity for each full scan in the period, oldest first."""
