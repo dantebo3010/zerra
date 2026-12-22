@@ -5,14 +5,15 @@ version: 2
 # Security updates are not affected by these limits.
 updates:
   - package-ecosystem: npm
-    directory: /
+    directory: /cli
     schedule:
       interval: monthly
     open-pull-requests-limit: 1
     commit-message:
       prefix: "chore(deps)"
+    labels: ["area: cli"]
     groups:
-      npm-minor-patch:
+      cli-minor-patch:
         update-types: [minor, patch]
     ignore:
       - dependency-name: "*"

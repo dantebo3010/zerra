@@ -14,55 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  typescript:
-    name: TypeScript workspaces
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Generate Prisma client
-        run: npm run prisma:generate
-
-      - name: Build all workspaces
-        run: npm run build
-
-      - name: Run tests
-        run: npm test
-
-  frontend:
-    name: Website
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Build
-        run: npm run build
-
   python:
     name: Python agent (${{ matrix.python }})
     runs-on: ubuntu-latest
@@ -73,15 +24,61 @@ jobs:
         python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v7
-
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: agent/requirements*.txt
+      - run: pip install -r agent/requirements-dev.txt
+      - run: python -m pytest --tb=short
 
-      - name: Install dependencies
-        run: pip install -r agent/requirements-dev.txt
+  node:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Website, folder: frontend, check: npm run lint && npm run build }
+          - { name: CLI, folder: cli, check: npm test }
+    defaults:
+      run:
+        working-directory: ${{ matrix.folder }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ${{ matrix.folder }}/package-lock.json
+      - run: npm ci
+      - run: ${{ matrix.check }}
 
-      - name: Run tests
-        run: python -m pytest --tb=short
+  containers:
+    name: Docker Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Start Zerra
+        run: docker compose up --detach --build --wait --wait-timeout 180
+      - name: The API and dashboard answer
+        run: |
+          curl --fail --silent http://localhost:8000/health
+          curl --fail --silent --output /dev/null http://localhost:3000/dashboard
+      - name: The CLI scans a mounted folder
+        working-directory: cli
+        run: |
+          npm ci && npm run build
+          mkdir /tmp/sample && echo 'eval(input())' > /tmp/sample/app.py
+          node dist/index.js scan /tmp/sample --format sarif --output /tmp/result.sarif
+          grep --quiet '"uri": "app.py"' /tmp/result.sarif
+          if node dist/index.js scan /tmp/sample --fail-on high; then exit 1; else test $? -eq 1; fi
+      - name: The container can scan a repository
+        run: docker compose exec -T inference python -m agent scan https://github.com/octocat/Hello-World --offline
+      - if: failure()
+        run: docker compose logs

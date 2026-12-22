@@ -59,6 +59,9 @@ jobs:
     name: Publish CLI
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cli
     env:
       # Publishing is skipped until the NPM_TOKEN repository secret is set.
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -69,13 +72,13 @@ jobs:
           node-version: "22"
           registry-url: https://registry.npmjs.org
           cache: npm
+          cache-dependency-path: cli/package-lock.json
       - run: npm ci
-      - run: npm run build -w cli
-      - name: Set version from tag
-        run: npm version "${GITHUB_REF_NAME#v}" -w cli --no-git-tag-version --allow-same-version
+      - run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      - run: npm test
       - name: Publish to npm
         if: env.NODE_AUTH_TOKEN != ''
-        run: npm publish -w cli --access public
+        run: npm publish
       - name: Explain skipped publish
         if: env.NODE_AUTH_TOKEN == ''
         run: echo "::notice::NPM_TOKEN is not set, so @zerra/cli was built but not published."
