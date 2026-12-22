@@ -91,7 +91,8 @@ rules:
     title: "OS Command Injection (child_process)"
     description: "child_process.exec() runs shell commands. User input in the command string enables injection."
     severity: critical
-    pattern: '(?:child_process|require\s*\(\s*["\x27]child_process["\x27]\s*\))\s*\.\s*exec\s*\('
+    # The second half finds a destructured exec() whose command is built from parts.
+    pattern: '(?:child_process|require\s*\(\s*["\x27]child_process["\x27]\s*\))\s*\.\s*exec(?:Sync)?\s*\(|(?<![.\w])exec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|["\x27][^"\x27]*["\x27]\s*\+|\w+\s*\+)'
     languages: [javascript, typescript]
     cwe_id: "CWE-78"
     fix_hint: "Use child_process.execFile() or spawn() with an arguments array instead."
@@ -136,7 +137,7 @@ rules:
     title: "Sensitive Data in console.log"
     description: "Logging sensitive data (passwords, tokens, keys) to console in production."
     severity: medium
-    pattern: 'console\.\s*log\s*\(.*(?:password|token|secret|key|credential|auth)'
+    pattern: 'console\.\s*log\s*\(.*(?:password|passwd|token|secret|api_?key|private_?key|credential)'
     languages: [javascript, typescript]
     cwe_id: "CWE-532"
     fix_hint: "Remove sensitive data from console logs. Use a proper logging framework with redaction."
@@ -152,3 +153,25 @@ rules:
     cwe_id: "CWE-338"
     fix_hint: "Use crypto.randomBytes() or crypto.getRandomValues() for security-sensitive random values."
     confidence: 0.4
+
+  - id: zerra/js/sql-injection-built-query
+    title: "SQL Query Built From Variables"
+    description: "A SQL statement is assembled from variables, so a value can change the query's meaning."
+    severity: high
+    pattern: '=\s*(?:`(?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*\$\{|["\x27](?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*["\x27]\s*\+\s*\w)'
+    languages: [javascript, typescript]
+    cwe_id: "CWE-89"
+    owasp_category: "A03:2021 Injection"
+    fix_hint: "Use placeholders and pass values as a separate array."
+    confidence: 0.75
+
+  - id: zerra/js/weak-hash
+    title: "Weak Hash Function"
+    description: "MD5 and SHA-1 are broken: attackers can create collisions."
+    severity: medium
+    pattern: 'createHash\s*\(\s*["\x27`](?:md5|sha1)["\x27`]'
+    languages: [javascript, typescript]
+    cwe_id: "CWE-328"
+    owasp_category: "A02:2021 Cryptographic Failures"
+    fix_hint: "Use sha256, or a password hash such as argon2 for passwords."
+    confidence: 0.85

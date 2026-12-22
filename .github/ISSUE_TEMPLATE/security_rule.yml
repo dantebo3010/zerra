@@ -1,5 +1,5 @@
 name: Security Rule Request
-description: Propose a new Semgrep SAST rule or improve an existing detection.
+description: Propose a new code rule or improve an existing detection.
 title: "[Rule]: "
 labels: ["security-rule", "enhancement"]
 
@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: >
-        Use this form to propose a new Semgrep SAST rule, secret-scan pattern, or SCA check.
+        Use this form to propose a new code rule, secret-scan pattern, or SCA check.
         For actual security vulnerabilities in Zerra itself, see [SECURITY.md](../SECURITY.md).
 
   - type: dropdown
@@ -78,4 +78,4 @@ body:
     id: references
     attributes:
       label: References
-      description: CVEs, OWASP links, blog posts, or existing Semgrep rules.
+      description: CVEs, OWASP links, blog posts, or similar rules in other scanners.

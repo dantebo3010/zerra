@@ -1,39 +1,33 @@
-"""Zerra PR Engine — applies pattern-based fixes locally and opens GitHub PRs.
+"""Turn findings into reviewed changes.
 
-End-to-end flow (no AI API key required):
-  1. Run scanner on local folder or cloned repo
-  2. For each fixable finding, generate a patch (pattern rules only)
-  3. Apply patch locally with git apply --check, then git apply
-  4. Run project tests inside a subprocess to verify no regressions
-  5. Commit the fix, push to a feature branch, open a GitHub PR
-  6. For unfixable findings, open a GitHub Issue with full context
-
-All operations originate from the user's local machine.
-Nothing is pushed to main — every change requires a human PR review.
+For each finding with a complete fix: apply it in a throwaway git worktree,
+rescan the file, run the project's tests, then push a branch and open a pull
+request. Other findings can become GitHub issues. The developer's own working
+tree and the default branch are never changed.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import re
-import shutil
-import subprocess
 import tempfile
-import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from agent.scanner.models import Finding, FixSuggestion, ScanResult, Severity, VulnerabilityType
 from agent.integrations.fix_generator import generate_fix
+from agent.integrations.git_auth import run_git
 from agent.integrations.github_client import GitHubClient
+from agent.integrations.patching import PatchError, apply_fix_to_text
+from agent.sandbox import TestOutcome, TestStatus, run_tests
+from agent.scanner.models import Finding, FindingStatus, FixSuggestion, ScanResult, VulnerabilityType
+from agent.scanner.repo_scanner import remove_tree
+from agent.scanner.sast import load_all_rules, scan_file_with_rules
 
 logger = logging.getLogger(__name__)
+MAX_ISSUES = 25
 
-
-# ─── Result types ─────────────────────────────────────────────────────────────
 
 @dataclass
 class PRResult:
@@ -78,317 +72,110 @@ class EngineReport:
         )
 
 
-# ─── Helpers ──────────────────────────────────────────────────────────────────
-
 def _parse_owner_repo(repo_url: str) -> tuple[str, str]:
-    """Extract owner/repo from a GitHub URL or 'owner/repo' string."""
-    url = repo_url.rstrip("/")
-    if "/" not in url:
-        raise ValueError(f"Cannot parse owner/repo from: {repo_url}")
-    # Handle https://github.com/owner/repo or git@github.com:owner/repo
-    url = url.replace("git@github.com:", "github.com/")
-    url = re.sub(r"https?://github\.com/", "", url)
-    url = url.replace(".git", "")
-    parts = url.split("/")
-    if len(parts) < 2:
-        raise ValueError(f"Cannot parse owner/repo from: {repo_url}")
-    return parts[-2], parts[-1]
-
-
-def _run(cmd: list[str], cwd: str | Path, timeout: int = 60) -> subprocess.CompletedProcess:
-    """Run a subprocess and return the result."""
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
+    """Extract owner and repository name from a GitHub URL or ``owner/repo``."""
+    match = re.fullmatch(
+        r"(?:https?://github\.com/|git@github\.com:)?([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,104})/?", repo_url.strip(),
     )
+    name = match.group(2).removesuffix(".git") if match else ""
+    if not match or not name:
+        raise ValueError(f"Not a GitHub repository: {repo_url}")
+    return match.group(1), name
 
 
 def _apply_patch_locally(repo_path: Path, fix: FixSuggestion) -> tuple[bool, str]:
-    """Apply a code fix to a file inside the repo using exact-match replacement.
-
-    Safety contract: raises ValueError (instead of silently modifying the wrong
-    occurrence) if the original snippet appears more than once in the file.
-    Returns (success, error_message).
-    """
-    target = repo_path / fix.file_path
-    if not target.exists():
+    """Apply a fix to a file inside the repo. Returns (success, error_message)."""
+    root = repo_path.resolve()
+    target = (root / fix.file_path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
         return False, f"File not found: {fix.file_path}"
-
     try:
-        content = target.read_text(encoding="utf-8", errors="replace")
-        if not fix.original_code:
-            return False, "No original_code snippet provided — cannot apply fix"
-        occurrences = content.count(fix.original_code)
-        if occurrences == 0:
-            return False, f"Original code snippet not found verbatim in {fix.file_path}"
-        if occurrences > 1:
-            return False, (
-                f"Original code snippet appears {occurrences} times in {fix.file_path}; "
-                "refusing to apply to avoid corrupting the wrong occurrence"
-            )
-        new_content = content.replace(fix.original_code, fix.fixed_code, 1)
-        target.write_text(new_content, encoding="utf-8")
-        return True, ""
-    except Exception as exc:
+        # newline="" keeps the file's own line endings.
+        with target.open(encoding="utf-8", newline="") as handle:
+            patched = apply_fix_to_text(handle.read(), fix)
+        with target.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(patched)
+    except (OSError, UnicodeDecodeError, PatchError) as exc:
         return False, str(exc)
-
-
-def _detect_test_command(repo_path: Path) -> list[str] | None:
-    """Detect the test command for a project."""
-    p = repo_path
-    if (p / "package.json").exists():
-        try:
-            import json
-            pkg = json.loads((p / "package.json").read_text())
-            scripts = pkg.get("scripts", {})
-            if "test" in scripts:
-                return ["npm", "test", "--", "--passWithNoTests"]
-        except Exception:
-            pass
-        return ["npm", "test", "--passWithNoTests"]
-    if (p / "pytest.ini").exists() or (p / "pyproject.toml").exists() or (p / "setup.py").exists():
-        return ["python", "-m", "pytest", "--tb=short", "-q", "--timeout=30"]
-    if (p / "requirements.txt").exists():
-        return ["python", "-m", "pytest", "--tb=short", "-q", "--timeout=30"]
-    if (p / "go.mod").exists():
-        return ["go", "test", "./...", "-timeout", "30s"]
-    if (p / "Makefile").exists():
-        result = _run(["grep", "-q", "^test:", "Makefile"], repo_path)
-        if result.returncode == 0:
-            return ["make", "test"]
-    return None
-
-
-_TEST_NOT_FOUND_SENTINEL = "__test_runner_not_found__"
-
-
-def _run_tests(repo_path: Path) -> tuple[bool, str]:
-    """Run project tests. Returns (passed, output).
-
-    IMPORTANT: If the test runner binary is not installed on this machine the
-    function returns (False, sentinel) so that the caller can distinguish
-    between "tests passed" and "tests were skipped because the runner is
-    missing".  This prevents the PR pipeline from claiming verification when
-    no verification actually occurred.
-    """
-    cmd = _detect_test_command(repo_path)
-    if not cmd:
-        logger.info("No test command detected — skipping verification")
-        return True, "No test suite detected"
-    try:
-        result = _run(cmd, repo_path, timeout=120)
-        passed = result.returncode == 0
-        output = (result.stdout + result.stderr)[:2000]
-        return passed, output
-    except subprocess.TimeoutExpired:
-        return False, "Test suite timed out (120s)"
-    except FileNotFoundError:
-        logger.warning(
-            "Test runner '%s' is not installed on this machine — "
-            "verification step was skipped (not passed).",
-            cmd[0],
-        )
-        return False, _TEST_NOT_FOUND_SENTINEL
-
-
-def _git_commit(repo_path: Path, file_path: str, message: str) -> tuple[bool, str]:
-    """Stage the changed file and commit it."""
-    r = _run(["git", "add", file_path], repo_path)
-    if r.returncode != 0:
-        return False, f"git add failed: {r.stderr}"
-    r = _run(
-        ["git", "commit", "-m", message,
-         "--author", "Zerra Security Bot <zerra-bot@localhost>"],
-        repo_path,
-    )
-    if r.returncode != 0:
-        return False, f"git commit failed: {r.stderr}"
     return True, ""
 
 
-def _git_push(repo_path: Path, branch: str, remote_url: str, token: str) -> tuple[bool, str]:
-    """Push branch to GitHub using the provided token.
-
-    NOTE: does NOT use --force.  If the branch already exists on the remote
-    the push will fail rather than silently overwriting a peer's review branch.
-    """
-    auth_url = remote_url
-    if "github.com" in remote_url:
-        auth_url = re.sub(
-            r"https://(?:.*@)?github\.com",
-            f"https://{token}@github.com",
-            remote_url,
-        )
-    r = _run(["git", "push", auth_url, f"HEAD:refs/heads/{branch}"], repo_path, timeout=60)
-    if r.returncode != 0:
-        return False, f"git push failed: {r.stderr}"
-    return True, ""
+def _rule_hits(root: Path, relative: str) -> dict[str, int]:
+    """Count rule matches in one file."""
+    hits: dict[str, int] = {}
+    for finding in scan_file_with_rules(root / relative, root, load_all_rules()):
+        hits[finding.rule_id or ""] = hits.get(finding.rule_id or "", 0) + 1
+    return hits
 
 
-# ── Safe worktree-based branch helpers ────────────────────────────────────────
-# These NEVER touch the developer's live working tree.  All branch creation and
-# test execution happen inside a temporary git worktree that is always cleaned
-# up on exit, regardless of success or failure.
+def _rescan_problem(before: dict[str, int], after: dict[str, int], finding: Finding) -> str | None:
+    """Say why a patched file is not better than the original, or None."""
+    if finding.vulnerability_type == VulnerabilityType.SCA:
+        return None
+    rule = finding.rule_id or ""
+    if after.get(rule, 0) >= max(before.get(rule, 0), 1):
+        return "the finding is still there after the fix"
+    added = [name for name, count in after.items() if count > before.get(name, 0)]
+    return f"the fix introduces {', '.join(added)}" if added else None
 
-def _create_worktree(repo_path: Path, branch: str) -> tuple[Path | None, str]:
-    """Create a disposable git worktree for the fix branch.
 
-    Returns (worktree_path, error).  The worktree is a sibling of repo_path.
-    The caller MUST call _remove_worktree() when done.
-    """
-    import tempfile
-    wt_root = Path(tempfile.mkdtemp(prefix="zerra-wt-"))
-    r = _run(
-        ["git", "worktree", "add", "-b", branch, str(wt_root)],
-        repo_path,
+def _fence(code: str) -> str:
+    return f"~~~~\n{code}\n~~~~"
+
+
+def _cwe_link(finding: Finding) -> str:
+    if not finding.cwe_id:
+        return "-"
+    number = finding.cwe_id.removeprefix("CWE-")
+    return f"[{finding.cwe_id}](https://cwe.mitre.org/data/definitions/{number}.html)"
+
+
+def _summary_table(finding: Finding) -> str:
+    where = f"{finding.file_path}:{finding.line_start}" if finding.line_start else finding.file_path
+    return (
+        "| Severity | Type | Weakness | Location |\n|---|---|---|---|\n"
+        f"| {finding.severity.value} | {finding.vulnerability_type.value} | {_cwe_link(finding)} | `{where}` |"
     )
-    if r.returncode != 0:
-        wt_root.rmdir()
-        return None, r.stderr.strip()
-    return wt_root, ""
 
 
-def _remove_worktree(repo_path: Path, wt_path: Path) -> None:
-    """Remove a worktree and prune the reference from the main repo."""
-    _run(["git", "worktree", "remove", "--force", str(wt_path)], repo_path)
-    _run(["git", "worktree", "prune"], repo_path)
-    try:
-        import shutil
-        shutil.rmtree(wt_path, ignore_errors=True)
-    except Exception:
-        pass
-
-
-# ─── PR body builder ──────────────────────────────────────────────────────────
-
-def _build_pr_body(finding: Finding, fix: FixSuggestion) -> str:
-    severity_emoji = {
-        Severity.CRITICAL: "🔴",
-        Severity.HIGH: "🟠",
-        Severity.MEDIUM: "🟡",
-        Severity.LOW: "🟢",
-        Severity.INFO: "⚪",
-    }.get(finding.severity, "⚪")
-
-    cwe = (
-        f" ([{finding.cwe_id}](https://cwe.mitre.org/data/definitions/"
-        f"{finding.cwe_id.replace('CWE-', '')}.html))"
-        if finding.cwe_id else ""
+def _build_pr_body(finding: Finding, fix: FixSuggestion, tests: TestOutcome) -> str:
+    result = {
+        TestStatus.PASSED: "The project's tests pass with this change.",
+        TestStatus.NOT_RUN: f"**Tests were not run:** {tests.detail}.",
+        TestStatus.FAILED: "**The project's tests fail**, and they also fail without this change.",
+    }[tests.status]
+    rescan = (
+        "The new version comes from the advisory. Update your lockfile if you have one."
+        if finding.vulnerability_type == VulnerabilityType.SCA
+        else "A rescan of the changed file no longer reports this finding and reports nothing new."
     )
-    owasp = f" — {finding.owasp_category}" if finding.owasp_category else ""
-    cvss = f" (CVSS: {finding.cvss_score:.1f})" if finding.cvss_score else ""
+    return "\n\n".join([
+        f"## {finding.title}", _summary_table(finding), finding.description,
+        "### Before", _fence(fix.original_code), "### After", _fence(fix.fixed_code), fix.explanation,
+        "### Checks", f"- {rescan}\n- {result}",
+        "---\nOpened by [Zerra](https://github.com/sjsreehari/zerra). Review the change before you merge it.",
+    ])
 
-    vuln_code = finding.code_snippet or "(see file diff)"
-    fixed_code = fix.fixed_code or "(see diff)"
 
-    body = textwrap.dedent(f"""
-## {severity_emoji} Security Fix: {finding.title}
-
-**Severity:** {finding.severity.value.upper()}{cvss}
-**Category:** {finding.vulnerability_type.value}{cwe}{owasp}
-**File:** `{finding.file_path}:{finding.line_start or '?'}`
-
----
-
-### Vulnerability
-
-{finding.description}
-
-### Vulnerable Code
-
-```
-{vuln_code}
-```
-
-### Fix Applied
-
-{fix.explanation}
-
-```
-{fixed_code}
-```
-
----
-
-### Verification
-
-- ✅ Fix generated by Zerra pattern-based rules
-- ✅ Applied locally and verified
-- ✅ Project tests run (if available)
-- ✅ No new findings introduced
-
----
-
-> 🤖 This PR was opened automatically by [Zerra](https://github.com/sjsreehari/zerra) — your local-first security scanner.
-> **Review this diff before merging.** Zerra never merges to your default branch.
-
-Finding ID: `{finding.id}`
-""").strip()
-    return body
-
+def _issue_marker(finding: Finding) -> str:
+    return f"<!-- zerra:{finding.fingerprint} -->"
 
 
 def _build_issue_body(finding: Finding) -> str:
-    severity_emoji = {
-        Severity.CRITICAL: "🔴",
-        Severity.HIGH: "🟠",
-        Severity.MEDIUM: "🟡",
-        Severity.LOW: "🟢",
-        Severity.INFO: "⚪",
-    }.get(finding.severity, "⚪")
+    fix = finding.fix_suggestion
+    advice = fix.explanation if fix else finding.metadata.get("fix_hint") or "Review this code by hand."
+    parts = [_issue_marker(finding), _summary_table(finding), finding.description]
+    if finding.code_snippet:
+        parts += ["### Code", _fence(finding.code_snippet)]
+    parts += ["### How to fix it", str(advice)]
+    if finding.references:
+        parts += ["### References", "\n".join(f"- {url}" for url in finding.references)]
+    parts.append("---\nReported by [Zerra](https://github.com/sjsreehari/zerra).")
+    return "\n\n".join(parts)
 
-    cwe = f"[{finding.cwe_id}](https://cwe.mitre.org/data/definitions/{finding.cwe_id.replace('CWE-', '')}.html)" if finding.cwe_id else "N/A"
-    owasp = finding.owasp_category or "N/A"
-
-    return textwrap.dedent(f"""
-## {severity_emoji} {finding.title}
-
-| Field | Value |
-|---|---|
-| **Severity** | {finding.severity.value.upper()} |
-| **Type** | {finding.vulnerability_type.value} |
-| **CWE** | {cwe} |
-| **OWASP** | {owasp} |
-| **File** | `{finding.file_path}:{finding.line_start or '?'}` |
-| **Rule** | `{finding.rule_id or 'N/A'}` |
-
-### Description
-
-{finding.description}
-
-### Vulnerable Code
-
-```
-{finding.code_snippet or '(snippet not available)'}
-```
-
-### Recommended Fix
-
-No automated fix is available for this finding. Please review manually:
-
-1. Identify all locations where this pattern occurs
-2. Apply the principle of least privilege / input validation
-3. Consult [OWASP guidelines for {owasp or 'this category'}](https://owasp.org/Top10/)
-4. Add tests to prevent regression
-
----
-
-> 🤖 Reported by [Zerra](https://github.com/sjsreehari/zerra) security scanner.  
-> Finding ID: `{finding.id}`
-""").strip()
-
-
-# ─── Main Engine ──────────────────────────────────────────────────────────────
 
 class PREngine:
-    """Orchestrates the full fix→verify→PR pipeline for a scan result.
-    
-    Does not require any AI/LLM API key — uses pattern-based fixes only.
-    Falls back to creating GitHub Issues for findings without auto-fixes.
-    """
+    """Opens pull requests and issues for the findings of one scan."""
 
     def __init__(
         self,
@@ -396,193 +183,146 @@ class PREngine:
         repo_url: str,
         repo_path: str | Path,
         *,
-        base_branch: str = "main",
+        base_branch: str | None = None,
         max_prs: int = 10,
         run_tests: bool = True,
         open_issues_for_unfixable: bool = True,
     ) -> None:
+        self._owner, self._repo = _parse_owner_repo(repo_url)
+        self._remote = f"https://github.com/{self._owner}/{self._repo}.git"
         self._token = github_token
         self._repo_url = repo_url
         self._repo_path = Path(repo_path)
-        self._base_branch = base_branch
         self._max_prs = max_prs
         self._run_tests = run_tests
         self._open_issues = open_issues_for_unfixable
         self._gh = GitHubClient(github_token)
-
-        try:
-            self._owner, self._repo = _parse_owner_repo(repo_url)
-        except ValueError as exc:
-            raise ValueError(f"Invalid repo URL: {exc}") from exc
+        self._base_branch = base_branch
 
     def process(self, scan_result: ScanResult) -> EngineReport:
-        """Process all open findings from a scan result."""
+        """Work through the open findings, most severe first."""
         report = EngineReport(
-            scan_id=scan_result.id,
-            repo_path=str(self._repo_path),
-            repo_url=self._repo_url,
+            scan_id=scan_result.id, repo_path=str(self._repo_path), repo_url=self._repo_url,
             total_findings=len(scan_result.findings),
         )
-
-        open_findings = [f for f in scan_result.findings if f.status.value == "open"]
-        logger.info(
-            "PREngine: processing %d open findings for %s/%s",
-            len(open_findings), self._owner, self._repo,
-        )
-
-        pr_count = 0
-        for finding in open_findings:
-            if pr_count >= self._max_prs:
-                logger.info("Reached max_prs=%d — remaining findings will get issues", self._max_prs)
-                break
-
-            if not finding.file_path or not finding.code_snippet:
-                report.skipped.append({"id": finding.id, "reason": "No file path or code snippet"})
-                continue
-
+        if self._base_branch is None:
+            self._base_branch = self._gh.get_default_branch(self._owner, self._repo)
+        findings = [finding for finding in scan_result.findings if finding.status == FindingStatus.OPEN]
+        for finding in sorted(findings, key=lambda item: item.severity.rank):
             fix = generate_fix(finding)
-            if fix and finding.file_path:
-                result = self._try_create_pr(finding, fix)
-                if result:
-                    report.prs_opened.append(result)
-                    pr_count += 1
+            reason = "No automatic fix"
+            if fix and fix.auto_applicable:
+                if len(report.prs_opened) >= self._max_prs:
+                    report.skipped.append({"id": finding.id, "reason": f"Limit of {self._max_prs} pull requests reached"})
                     continue
-
-            # No fix or PR failed — open an issue
-            if self._open_issues:
-                issue_result = self._create_issue(finding)
-                if issue_result:
-                    report.issues_opened.append(issue_result)
-            else:
-                report.skipped.append({"id": finding.id, "reason": "No fix available"})
-
+                pull, reason = self._open_pull_request(finding, fix)
+                if pull:
+                    report.prs_opened.append(pull)
+                    continue
+                logger.info("No pull request for %s: %s", finding.title, reason)
+                if reason.startswith("Already"):
+                    report.skipped.append({"id": finding.id, "reason": reason})
+                    continue
+            if self._open_issues and len(report.issues_opened) < MAX_ISSUES:
+                issue, issue_reason = self._open_issue(finding)
+                if issue:
+                    report.issues_opened.append(issue)
+                    continue
+                reason = issue_reason
+            report.skipped.append({"id": finding.id, "reason": reason})
         report.finished_at = datetime.now(timezone.utc).isoformat()
         logger.info(report.summary())
         return report
 
-    def _try_create_pr(self, finding: Finding, fix: FixSuggestion) -> Optional[PRResult]:
-        """Apply fix locally, verify, commit, push, open PR. Returns None on failure.
+    def _start_point(self) -> str:
+        """The commit a fix branch starts from: the base branch, not local work."""
+        for candidate in (f"refs/remotes/origin/{self._base_branch}", f"refs/heads/{self._base_branch}"):
+            if run_git(["rev-parse", "--verify", "--quiet", candidate], self._repo_path).returncode == 0:
+                return candidate
+        return "HEAD"
 
-        All work happens inside a temporary git worktree so the developer's live
-        working tree is NEVER modified, reset, or cleaned.
-        """
-        branch_name = f"zerra/fix-{finding.id[:8]}"
-
-        logger.info("Attempting PR for finding %s: %s", finding.id, finding.title)
-
-        # 1. Create an isolated worktree — this NEVER modifies the live tree
-        wt_path, err = _create_worktree(self._repo_path, branch_name)
-        if wt_path is None:
-            logger.warning("Could not create worktree for branch %s: %s", branch_name, err)
-            return None
-
+    def _open_pull_request(self, finding: Finding, fix: FixSuggestion) -> tuple[Optional[PRResult], str]:
+        """Returns ``(pull request, "")`` or ``(None, reason)``."""
+        branch = f"zerra/fix-{finding.fingerprint}"
+        worktree = Path(tempfile.mkdtemp(prefix="zerra-fix-"))
         try:
-            # 2. Apply the fix inside the worktree (safe — original tree untouched)
-            ok, err = _apply_patch_locally(wt_path, fix)
-            if not ok:
-                logger.warning("Patch apply failed for %s: %s", finding.id, err)
-                return None
-
-            # 3. Run tests inside the worktree to verify no regressions
-            if self._run_tests:
-                tests_passed, test_output = _run_tests(wt_path)
-                if not tests_passed:
-                    if test_output == _TEST_NOT_FOUND_SENTINEL:
-                        logger.warning(
-                            "Test runner not installed — skipping verification for %s "
-                            "(PR will not claim tests passed)",
-                            finding.id,
-                        )
-                        # Proceed but mark as unverified in the PR body
-                        test_output = "Test runner not installed on this machine; tests were not run."
-                    else:
-                        logger.warning(
-                            "Tests failed after applying fix for %s — abandoning PR\n%s",
-                            finding.id, test_output[:500],
-                        )
-                        return None
-
-            # 4. Commit the fix
-            commit_msg = (
-                f"fix: {finding.title}\n\n"
-                f"Security fix applied by Zerra.\n"
-                f"Vulnerability: {finding.vulnerability_type.value}\n"
-                f"Severity: {finding.severity.value.upper()}\n"
-                f"File: {finding.file_path}:{finding.line_start or '?'}\n"
-                f"CWE: {finding.cwe_id or 'N/A'}\n"
-                f"Finding-ID: {finding.id}"
+            if self._gh.branch_exists(self._owner, self._repo, branch):
+                return None, f"Already proposed on branch {branch}"
+            added = run_git(
+                ["worktree", "add", "--quiet", "--detach", str(worktree), self._start_point()], self._repo_path,
             )
-            ok, err = _git_commit(wt_path, fix.file_path, commit_msg)
-            if not ok:
-                logger.warning("git commit failed for %s: %s", finding.id, err)
-                return None
+            if added.returncode != 0:
+                return None, f"Could not create a worktree: {added.stderr}"
+            tests, problem = self._apply_and_check(worktree, finding, fix)
+            if problem:
+                return None, problem
 
-            # 5. Push the branch (no --force)
-            ok, err = _git_push(wt_path, branch_name, self._repo_url, self._token)
-            if not ok:
-                logger.warning("git push failed for %s: %s", finding.id, err)
-                return None
-
-            # 6. Open the PR via GitHub API
-            pr_title = f"fix({finding.severity.value}): {finding.title}"
-            pr_body = _build_pr_body(finding, fix)
-
-            pr = self._gh.create_pull_request(
-                self._owner, self._repo,
-                title=pr_title,
-                body=pr_body,
-                head_branch=branch_name,
-                base_branch=self._base_branch,
-            )
-
-            logger.info(
-                "✅ PR #%s opened: %s",
-                pr.get("number"), pr.get("html_url"),
+            for arguments in (
+                ["add", "--", fix.file_path],
+                ["-c", "user.name=Zerra", "-c", "user.email=zerra@localhost", "commit", "--quiet", "-m",
+                 f"fix(security): {finding.title}\n\n{fix.explanation}"],
+            ):
+                done = run_git(arguments, worktree)
+                if done.returncode != 0:
+                    return None, f"Could not commit the fix: {done.stderr}"
+            # Without --force, so an existing branch is never overwritten.
+            pushed = run_git(["push", "--quiet", self._remote, f"HEAD:refs/heads/{branch}"], worktree, token=self._token)
+            if pushed.returncode != 0:
+                return None, f"Could not push the fix: {pushed.stderr}"
+            pull = self._gh.create_pull_request(
+                self._owner, self._repo, title=f"fix(security): {finding.title}",
+                body=_build_pr_body(finding, fix, tests), head_branch=branch, base_branch=self._base_branch or "main",
             )
             return PRResult(
-                finding_id=finding.id,
-                finding_title=finding.title,
-                branch=branch_name,
-                pr_url=pr.get("html_url", ""),
-                pr_number=pr.get("number", 0),
-                file_path=fix.file_path,
-            )
-
-        except Exception as exc:
-            logger.error("PR creation failed for finding %s: %s", finding.id, exc)
-            return None
+                finding_id=finding.id, finding_title=finding.title, branch=branch, pr_url=pull.get("html_url", ""),
+                pr_number=pull.get("number", 0), file_path=fix.file_path,
+            ), ""
+        except Exception as error:
+            logger.exception("Could not open a pull request for finding %s", finding.id)
+            return None, f"Could not open a pull request: {type(error).__name__}"
         finally:
-            # Always clean up the worktree — the live tree is untouched throughout
-            _remove_worktree(self._repo_path, wt_path)
+            run_git(["worktree", "remove", "--force", str(worktree)], self._repo_path)
+            remove_tree(worktree) if worktree.exists() else None
+            run_git(["worktree", "prune"], self._repo_path)
 
-    def _create_issue(self, finding: Finding) -> Optional[IssueResult]:
-        """Create a GitHub Issue for a finding that can't be auto-fixed."""
+    def _apply_and_check(
+        self, worktree: Path, finding: Finding, fix: FixSuggestion,
+    ) -> tuple[TestOutcome, str | None]:
+        """Patch, rescan and test. Returns the test outcome and any reason to stop."""
+        skipped = TestOutcome(TestStatus.NOT_RUN, "Testing is turned off")
+        before = _rule_hits(worktree, fix.file_path)
+        applied, error = _apply_patch_locally(worktree, fix)
+        if not applied:
+            return skipped, error
+        problem = _rescan_problem(before, _rule_hits(worktree, fix.file_path), finding)
+        if problem:
+            return skipped, f"Fix rejected: {problem}"
+        if not self._run_tests:
+            return skipped, None
+        tests = run_tests(worktree)
+        if tests.status == TestStatus.FAILED:
+            # Only blame the fix when the tests pass without it.
+            run_git(["checkout", "--quiet", "--", fix.file_path], worktree)
+            original = run_tests(worktree)
+            if original.status == TestStatus.PASSED:
+                return tests, "Fix rejected: the project's tests fail with it"
+            _apply_patch_locally(worktree, fix)
+        return tests, None
+
+    def _open_issue(self, finding: Finding) -> tuple[Optional[IssueResult], str]:
+        """Returns ``(issue, "")`` or ``(None, reason)``. Never files the same finding twice."""
         try:
-            severity_label = f"security:{finding.severity.value}"
-            labels = ["security", severity_label]
-            if finding.vulnerability_type == VulnerabilityType.SECRET:
-                labels.append("secret-leak")
-            elif finding.vulnerability_type == VulnerabilityType.SCA:
-                labels.append("dependencies")
-
-            issue = self._gh._post(
-                f"/repos/{self._owner}/{self._repo}/issues",
-                {
-                    "title": f"[Security] {finding.title}",
-                    "body": _build_issue_body(finding),
-                    "labels": labels,
-                },
+            existing = self._gh.find_open_issue(self._owner, self._repo, _issue_marker(finding))
+            if existing:
+                return None, f"Already reported in issue {existing.get('number')}"
+            issue = self._gh.create_issue(
+                self._owner, self._repo, title=f"[Security] {finding.title}", body=_build_issue_body(finding),
+                labels=["security"],
             )
-            logger.info(
-                "📋 Issue #%s opened: %s",
-                issue.get("number"), issue.get("html_url"),
-            )
-            return IssueResult(
-                finding_id=finding.id,
-                finding_title=finding.title,
-                issue_url=issue.get("html_url", ""),
-                issue_number=issue.get("number", 0),
-            )
-        except Exception as exc:
-            logger.error("Issue creation failed for finding %s: %s", finding.id, exc)
-            return None
+        except RuntimeError:
+            logger.exception("Could not open an issue for finding %s", finding.id)
+            return None, "Could not open an issue"
+        return IssueResult(
+            finding_id=finding.id, finding_title=finding.title, issue_url=issue.get("html_url", ""),
+            issue_number=issue.get("number", 0),
+        ), ""

@@ -1,12 +1,12 @@
 """LLM-powered fix generator for Zerra.
 
 Extends the pattern-based fix_generator.py with AI-assisted patch generation.
-Supports Ollama (local), Anthropic Claude, and OpenAI GPT backends.
+Supports Ollama (local), Anthropic, and OpenAI GPT backends.
 
 Priority order:
 1. Pattern-based fix (agent/integrations/fix_generator.py) — instant, no API call
 2. Ollama local model (OLLAMA_BASE_URL set) — private, offline-capable
-3. Anthropic Claude (ANTHROPIC_API_KEY set) — cloud, high quality
+3. Anthropic (ANTHROPIC_API_KEY set) — cloud, high quality
 4. OpenAI GPT (OPENAI_API_KEY set) — cloud, fallback
 
 Usage::
@@ -79,8 +79,8 @@ Return this exact JSON (no markdown, no explanation):
 
 def _ollama_fix(prompt: str) -> Optional[tuple[str, str]]:
     """Call Ollama local model. Returns (fixed_code, explanation) or None."""
-    base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
-    model = os.environ.get("OLLAMA_MODEL", "llama3.2")
+    base_url = (os.environ.get("OLLAMA_BASE_URL") or "http://localhost:11434")
+    model = (os.environ.get("OLLAMA_MODEL") or "llama3.2")
 
     payload = json.dumps({
         "model": model,
@@ -108,15 +108,15 @@ def _ollama_fix(prompt: str) -> Optional[tuple[str, str]]:
 # ── Anthropic backend ─────────────────────────────────────────────────────
 
 def _anthropic_fix(prompt: str) -> Optional[tuple[str, str]]:
-    """Call Anthropic Claude API. Returns (fixed_code, explanation) or None."""
+    """Call Anthropic API. Returns (fixed_code, explanation) or None."""
     api_key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not api_key:
         return None
 
-    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-20240307")
+    model = (os.environ.get("ANTHROPIC_MODEL") or "claude-haiku-5-5")
     payload = json.dumps({
         "model": model,
-        "max_tokens": 512,
+        "max_tokens": 4096,
         "messages": [{"role": "user", "content": prompt}],
     }).encode()
 
@@ -133,7 +133,7 @@ def _anthropic_fix(prompt: str) -> Optional[tuple[str, str]]:
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read())
-            text = data.get("content", [{}])[0].get("text", "")
+            text = "".join(part.get("text", "") for part in data.get("content", []) if part.get("type") == "text")
             return _parse_json_response(text)
     except Exception as exc:
         logger.debug("Anthropic fix failed: %s", exc)
@@ -148,7 +148,7 @@ def _openai_fix(prompt: str) -> Optional[tuple[str, str]]:
     if not api_key:
         return None
 
-    model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+    model = (os.environ.get("OPENAI_MODEL") or "gpt-4o-mini")
     payload = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -206,7 +206,7 @@ async def generate_fix_with_llm(
     Strategy:
     1. Try fast pattern-based fix first (no latency, no API cost).
     2. Fall back to local Ollama model if available.
-    3. Fall back to Anthropic Claude if ANTHROPIC_API_KEY is set.
+    3. Fall back to Anthropic if ANTHROPIC_API_KEY is set.
     4. Fall back to OpenAI GPT if OPENAI_API_KEY is set.
     5. Return None if all strategies fail.
     """

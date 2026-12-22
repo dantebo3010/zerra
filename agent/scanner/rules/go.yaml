@@ -74,6 +74,19 @@ rules:
     fix_hint: "Validate and allowlist destination URLs."
     confidence: 0.65
 
+  # Written by kirbx01 as a Semgrep rule (pull request 43).
+  - id: zerra/go/ssrf-user-controlled-url
+    title: "User-Controlled URL Reaches an HTTP Client"
+    description: "A value from the request decides where the server connects. An attacker can use it to reach internal services or cloud metadata."
+    severity: high
+    source: '\w+\.(?:URL\.Query\(\)\.Get|FormValue|PostFormValue)\([^)]*\)'
+    pattern: 'http\.(?:Get|Head|Post|PostForm|NewRequest|NewRequestWithContext)\(.*{value}'
+    languages: [go]
+    cwe_id: "CWE-918"
+    owasp_category: "A10:2021 SSRF"
+    fix_hint: "Allow only expected schemes and hosts. Resolve the host and reject loopback, private, link-local and multicast addresses. Connect to the address you checked, to prevent DNS rebinding, and check every redirect again."
+    confidence: 0.85
+
   # ─── Insecure TLS ─────────────────────────────────
   - id: zerra/go/insecure-tls
     title: "TLS Certificate Verification Disabled"

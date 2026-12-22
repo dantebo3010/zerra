@@ -1,40 +1,29 @@
 {
   "name": "@zerra/cli",
-  "version": "0.2.0",
-  "description": "Zerra — Local-first blue-team security platform CLI",
-  "keywords": ["security", "sast", "sca", "secrets", "blue-team", "local-first"],
+  "version": "0.3.0",
+  "description": "Command line for Zerra, a security scanner that runs on your own machine",
+  "keywords": ["security", "sast", "sca", "secrets", "sbom", "scanner"],
   "homepage": "https://github.com/sjsreehari/zerra#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sjsreehari/zerra.git",
+    "url": "git+https://github.com/sjsreehari/zerra.git",
     "directory": "cli"
   },
-  "license": "GPL-3.0-only",
+  "license": "Apache-2.0",
   "type": "module",
-  "bin": {
-    "zerra": "dist/index.js"
-  },
+  "bin": { "zerra": "dist/index.js" },
+  "files": ["dist"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "dev": "tsx src/index.ts",
-    "test": "vitest run",
-    "prepublishOnly": "npm run build",
-    "start": "tsx src/index.ts"
+    "build": "tsc",
+    "test": "npm run build && tsc --noEmit -p tsconfig.test.json && vitest run",
+    "prepublishOnly": "npm run build"
   },
-  "dependencies": {
-    "commander": "^12.1.0",
-    "keytar": "^7.9.0"
-  },
+  "dependencies": { "commander": "^12.1.0" },
   "devDependencies": {
     "@types/node": "^26.6.4",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
   },
-  "engines": {
-    "node": ">=18.0.0"
-  },
-  "publishConfig": {
-    "access": "public"
-  }
+  "engines": { "node": ">=22" },
+  "publishConfig": { "access": "public" }
 }

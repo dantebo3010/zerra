@@ -64,7 +64,7 @@ class EmailChannel:
         severity_color = "#22c55e" if grade in ("A+", "A") else "#eab308" if grade in ("B", "C") else "#dc2626"
 
         findings_html = ""
-        for f in sorted(findings, key=lambda x: x.severity.value)[:20]:
+        for f in sorted(findings, key=lambda x: x.severity.rank)[:20]:
             sev_color = {
                 "critical": "#dc2626", "high": "#f97316",
                 "medium": "#eab308", "low": "#22c55e", "info": "#3b82f6"

@@ -1,0 +1,5 @@
+# Example code with problems on purpose
+agent/tests/
+agent/sample.py
+agent/scanner/rules/
+frontend/lib/samples.ts

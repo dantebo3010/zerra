@@ -45,3 +45,11 @@ venv/
 
 # Reference materials
 reference/
+*.db-shm
+*.db-wal
+.vercel/
+*.egg-info/
+build/
+# Written by "next dev"
+/frontend/*.md
+!/frontend/AGENTS.md

@@ -6,13 +6,14 @@ analysis for high-entropy strings that may be secrets.
 
 from __future__ import annotations
 
+import base64
 import math
-import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
+from agent.scanner.files import collect_files
 from agent.scanner.models import Finding, Severity, VulnerabilityType
 
 
@@ -31,7 +32,7 @@ _PATTERNS: list[SecretPattern] = [
     # AWS
     SecretPattern(
         name="AWS Access Key ID",
-        pattern=re.compile(r"(?:^|[^A-Za-z0-9/+=])(?:AKIA[0-9A-Z]{16})(?:[^A-Za-z0-9/+=]|$)"),
+        pattern=re.compile(r"(?<![A-Za-z0-9/+=])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9/+=])"),
         severity=Severity.CRITICAL,
         description="AWS access key ID detected — can provide access to AWS resources",
     ),
@@ -145,14 +146,14 @@ _PATTERNS: list[SecretPattern] = [
     # OpenAI
     SecretPattern(
         name="OpenAI API Key",
-        pattern=re.compile(r"sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}"),
+        pattern=re.compile(r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}"),
         severity=Severity.HIGH,
         description="OpenAI API key",
     ),
     # Passwords in config
     SecretPattern(
         name="Hardcoded Password",
-        pattern=re.compile(r"""(?:password|passwd|pwd)\s*[=:]\s*['"]([^'"]{4,})['"]""", re.IGNORECASE),
+        pattern=re.compile(r"""(?:password|passwd|pwd)["']?\s*[=:]\s*['"](?![{$%<])([^'"]{4,})['"]""", re.IGNORECASE),
         severity=Severity.HIGH,
         description="Hardcoded password in configuration or source code",
         cwe_id="CWE-259",
@@ -192,15 +193,77 @@ def _is_high_entropy(token: str, threshold: float = 4.5) -> bool:
     return _shannon_entropy(token) >= threshold
 
 
+def _looks_generated(token: str) -> bool:
+    """Whether a token mixes cases and digits the way generated keys do."""
+    return (
+        len(token) >= 20 and _is_high_entropy(token, 3.8)
+        and any(c.isdigit() for c in token) and any(c.isupper() for c in token) and any(c.islower() for c in token)
+    )
+
+
+_QUOTED_TOKEN = re.compile(r"""['"]([A-Za-z0-9+/=_\-]{16,})['"]""")
+_UUID = re.compile(r"[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}", re.IGNORECASE)
+_SECRET_WORD = re.compile(r"key|secret|token|passw|credential|auth", re.IGNORECASE)
+_PLACEHOLDER = re.compile(r"your[-_ ]|placeholder|xxxx|<[^>]*>", re.IGNORECASE)
+# Quoted values assigned to a credential-like name. Values that are clearly
+# interpolated ("{pw}", "%s", "$VAR") hold no secret.
+_NAMED_SECRET = re.compile(
+    r"""((?:password|passwd|pwd|secret|token|api_?key|access_?key|signing_?key|credential)[\w-]*["']?\]?\s*[:=]+\s*(?:\[\]byte\()?["'])"""
+    r"""(?![{$%<])([^"']{4,})""",
+    re.IGNORECASE,
+)
+_UNQUOTED_SECRET = re.compile(
+    r"""^(\s*-?\s*[\w.-]*(?:password|passwd|secret|token|api_?key)[\w-]*\s*[:=]\s*)(?![{$%<"'\s])([^\s#]{4,})\s*$""",
+    re.IGNORECASE,
+)
+
+
+def _is_encoded_uuid(token: str) -> bool:
+    """Whether a token is a UUID, plain or base64 encoded."""
+    if _UUID.fullmatch(token):
+        return True
+    padded = token.rstrip("=").replace("-", "+").replace("_", "/")
+    padded += "=" * (-len(padded) % 4)
+    try:
+        raw = base64.b64decode(padded, validate=True)
+    except ValueError:
+        return False
+    if len(raw) == 16:
+        # Version 4 or 7 with the RFC 9562 variant bits.
+        return raw[6] >> 4 in (4, 7) and raw[8] >> 6 == 0b10
+    return bool(_UUID.fullmatch(raw.decode("ascii", errors="ignore")))
+
+
 def _extract_high_entropy_strings(line: str) -> list[str]:
-    """Extract candidate secret tokens from a line using entropy."""
-    # Look for quoted strings and assignment values
-    candidates: list[str] = []
-    for match in re.finditer(r"""['"]([A-Za-z0-9+/=_\-]{16,})['"]""", line):
-        token = match.group(1)
-        if _is_high_entropy(token):
-            candidates.append(token)
-    return candidates
+    """Extract quoted tokens random enough to be secrets."""
+    named = bool(_SECRET_WORD.search(line))
+    # A credential-like name lets shorter random values count too.
+    assigned = {match.group(2) for match in _NAMED_SECRET.finditer(line)}
+    return [
+        token for token in _QUOTED_TOKEN.findall(line)
+        if (_is_high_entropy(token) or (token in assigned and _looks_generated(token)))
+        and not token.startswith(("sha256-", "sha384-", "sha512-"))
+        and (named or not _is_encoded_uuid(token))
+    ]
+
+
+def _mask(value: str) -> str:
+    return f"{value[:4]}…[redacted]" if len(value) > 8 else "[redacted]"
+
+
+def redact(text: str) -> str:
+    """Mask every credential in a line, so results are safe to store and share."""
+    for item in _PATTERNS:
+        def hide(match: re.Match[str]) -> str:
+            value = match.group(1) if match.re.groups else match.group(0)
+            return match.group(0).replace(value, _mask(value))
+        text = item.pattern.sub(hide, text)
+    text = _NAMED_SECRET.sub(lambda m: m.group(1) + ("" if "[redacted]" in m.group(2) else "[redacted]")
+                             + (m.group(2) if "[redacted]" in m.group(2) else ""), text)
+    text = _UNQUOTED_SECRET.sub(lambda m: m.group(1) + "[redacted]", text)
+    for token in _extract_high_entropy_strings(text):
+        text = text.replace(token, _mask(token))
+    return text
 
 
 def scan_file_for_secrets(
@@ -208,85 +271,57 @@ def scan_file_for_secrets(
     repo_root: Path,
     *,
     max_line_length: int = 1000,
+    max_file_size_kb: int = 1000,
     use_entropy: bool = True,
 ) -> list[Finding]:
-    """Scan a single file for hardcoded secrets.
-
-    Returns a list of Finding objects for each detected secret.
-    """
-    findings: list[Finding] = []
-    rel_path = str(file_path.relative_to(repo_root)).replace("\\", "/")
-
-    # Skip binary / irrelevant files
-    if file_path.suffix.lower() in _SKIP_EXTENSIONS:
-        return findings
-    if file_path.name in _SKIP_FILENAMES:
-        return findings
-
+    """Scan one file for credentials. Snippets in the results are redacted."""
+    if file_path.suffix.lower() in _SKIP_EXTENSIONS or file_path.name in _SKIP_FILENAMES:
+        return []
+    if file_path.name.endswith((".min.js", ".min.css")):
+        return []
     try:
+        if file_path.stat().st_size > max_file_size_kb * 1024:
+            return []
         content = file_path.read_text(encoding="utf-8", errors="ignore")
-    except (OSError, UnicodeDecodeError):
-        return findings
+    except OSError:
+        return []
 
-    lines = content.splitlines()
+    relative = file_path.relative_to(repo_root).as_posix()
+    findings: list[Finding] = []
 
-    for line_num, line in enumerate(lines, start=1):
-        # Skip very long lines (likely minified / generated)
+    def report(number: int, line: str, **details: Any) -> None:
+        findings.append(Finding(
+            vulnerability_type=VulnerabilityType.SECRET,
+            file_path=relative,
+            line_start=number,
+            line_end=number,
+            code_snippet=redact(line.strip())[:200],
+            references=["https://cwe.mitre.org/data/definitions/798.html"],
+            metadata={"fix_hint": "Revoke this credential, then load it from the environment or a secrets manager."},
+            **details,
+        ))
+
+    for number, line in enumerate(content.splitlines(), start=1):
         if len(line) > max_line_length:
             continue
-
-        # Skip obvious comments with example/placeholder values
-        stripped = line.strip()
-        if stripped.startswith("#") or stripped.startswith("//"):
-            lower = stripped.lower()
-            if any(kw in lower for kw in ("example", "placeholder", "your-", "xxx", "changeme", "todo")):
-                continue
-
-        # Pattern-based detection
-        for sp in _PATTERNS:
-            if sp.pattern.search(line):
-                snippet = line.strip()[:200]
-                findings.append(Finding(
-                    title=f"{sp.name} Detected",
-                    description=sp.description,
-                    severity=sp.severity,
-                    vulnerability_type=VulnerabilityType.SECRET,
-                    cwe_id=sp.cwe_id,
-                    file_path=rel_path,
-                    line_start=line_num,
-                    line_end=line_num,
-                    code_snippet=snippet,
-                    rule_id=f"zerra/secrets/{sp.name.lower().replace(' ', '-')}",
-                    confidence=0.9,
-                    references=[
-                        "https://cwe.mitre.org/data/definitions/798.html",
-                    ],
-                ))
-                break  # One finding per line max
-
-        # Entropy-based detection (catches secrets not matching known patterns)
-        if use_entropy:
-            for token in _extract_high_entropy_strings(line):
-                # Make sure we didn't already catch it via pattern
-                already_found = any(
-                    f.line_start == line_num and f.file_path == rel_path
-                    for f in findings
+        match = next(((item, found) for item in _PATTERNS if (found := item.pattern.search(line))), None)
+        if match:
+            item, found = match
+            if not _PLACEHOLDER.search(found.group(0)):
+                report(
+                    number, line, title=f"{item.name} Detected", description=item.description,
+                    severity=item.severity, cwe_id=item.cwe_id, confidence=0.9,
+                    rule_id=f"zerra/secrets/{item.name.lower().replace(' ', '-')}",
                 )
-                if not already_found:
-                    findings.append(Finding(
-                        title="High-Entropy Secret Candidate",
-                        description=f"A high-entropy string was detected that may be a hardcoded secret or API key (entropy: {_shannon_entropy(token):.2f})",
-                        severity=Severity.MEDIUM,
-                        vulnerability_type=VulnerabilityType.SECRET,
-                        cwe_id="CWE-798",
-                        file_path=rel_path,
-                        line_start=line_num,
-                        line_end=line_num,
-                        code_snippet=line.strip()[:200],
-                        rule_id="zerra/secrets/high-entropy",
-                        confidence=0.6,
-                    ))
-
+            continue
+        tokens = _extract_high_entropy_strings(line) if use_entropy else []
+        if tokens:
+            report(
+                number, line, title="High-Entropy Secret Candidate", severity=Severity.MEDIUM,
+                description="A random-looking string may be a hardcoded secret or API key "
+                            f"(entropy: {_shannon_entropy(tokens[0]):.2f}).",
+                cwe_id="CWE-798", confidence=0.6, rule_id="zerra/secrets/high-entropy",
+            )
     return findings
 
 
@@ -294,18 +329,6 @@ def scan_directory_for_secrets(
     repo_path: str | Path,
     excluded_dirs: list[str] | None = None,
 ) -> list[Finding]:
-    """Recursively scan a directory tree for secrets."""
-    root = Path(repo_path)
-    if excluded_dirs is None:
-        excluded_dirs = ["node_modules", ".git", "__pycache__", "vendor",
-                         "dist", "build", ".next", "venv", ".venv"]
-    exclude_set = set(excluded_dirs)
-    all_findings: list[Finding] = []
-
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in exclude_set]
-        for fname in filenames:
-            fpath = Path(dirpath) / fname
-            all_findings.extend(scan_file_for_secrets(fpath, root))
-
-    return all_findings
+    """Scan a folder for credentials."""
+    project = collect_files(repo_path, excluded_dirs)
+    return [finding for path, _ in project for finding in scan_file_for_secrets(path, project.root)]

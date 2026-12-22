@@ -1,16 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Required for the slim Docker runtime (copies only server files)
+  // The Docker image copies only the files the server needs.
   output: "standalone",
-  // Disable source maps in production for smaller bundles
-  productionBrowserSourceMaps: false,
-  // Expose runtime env to the browser
   env: {
-    NEXT_PUBLIC_ZERRA_URL: process.env.NEXT_PUBLIC_ZERRA_URL ?? "http://localhost:8000",
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080",
+    // On Vercel the demo API is served by the same deployment. See vercel.json.
+    NEXT_PUBLIC_ZERRA_URL: process.env.VERCEL
+      ? "/api/agent"
+      : (process.env.NEXT_PUBLIC_ZERRA_URL ?? "http://localhost:8000"),
   },
 };
 
 export default nextConfig;
-

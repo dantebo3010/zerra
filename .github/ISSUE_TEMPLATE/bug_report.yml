@@ -21,15 +21,14 @@ body:
       label: Component
       description: Which part of Zerra is affected?
       options:
-        - Webhook ingestion (NestJS)
-        - Scanner worker (Go / Semgrep / Syft / OSV)
-        - Secret scanner
-        - Fix engine
-        - AI agent (Python / LangGraph)
-        - CLI (zerra init)
-        - Dashboard (Next.js)
-        - Docker / Compose stack
-        - CI / GitHub Actions
+        - Scanner
+        - Fixes and pull requests
+        - GitHub webhook
+        - Runtime protection
+        - API pentest
+        - Dashboard or website
+        - Command line
+        - Docker or installer
         - Other
     validations:
       required: true
@@ -41,28 +40,19 @@ body:
       description: |
         Paste the output of the following commands:
         ```sh
-        node --version
         python --version
-        go version
+        node --version
         docker --version
-        docker compose version
         git log --oneline -1
         ```
       value: |
-        <details>
-        <summary>Environment output</summary>
-
         ```
-        node:
         python:
-        go:
+        node:
         docker:
-        docker compose:
         zerra commit:
         OS:
         ```
-
-        </details>
     validations:
       required: true
 
@@ -98,10 +88,8 @@ body:
     attributes:
       label: Relevant logs
       description: |
-        Paste any relevant logs here. Run services with verbose output if possible:
-        - NestJS: `LOG_LEVEL=debug npm run dev --workspace=apps/backend`
-        - Go worker: `go run ./cmd/worker -v`
         - Docker: `docker compose logs --tail=100`
+        - Without Docker: set `LOG_LEVEL=debug`, then run `python -m agent serve`
       render: text
 
   - type: checkboxes

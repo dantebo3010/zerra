@@ -1,122 +1,149 @@
-"""SAST rule engine for Zerra scanner.
+"""Pattern rule engine.
 
-Loads YAML-based security rules and applies regex pattern matching
-against source code files to detect common vulnerability classes.
+Rules live in ``agent/scanner/rules/*.yaml`` and are matched line by line. A rule
+with a ``source`` also follows values: it reports ``pattern`` only where its
+``{value}`` is the source itself or a variable set from it in the same function.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import yaml
 
+from agent.scanner.files import collect_files
 from agent.scanner.models import Finding, Severity, VulnerabilityType
+from agent.scanner.secrets import redact
+
+MAX_LINE_LENGTH = 2000
+
+_LANGUAGES = {
+    ".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".ts": "typescript", ".tsx": "typescript", ".go": "go", ".rb": "ruby", ".java": "java",
+    ".php": "php", ".rs": "rust", ".cs": "csharp", ".html": "html", ".sql": "sql",
+    ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".xml": "xml",
+    ".tf": "terraform", ".hcl": "terraform", ".sh": "shell", ".dockerfile": "docker",
+}
+_HASH_COMMENTS = {"python", "yaml", "shell", "ruby", "docker", "terraform"}
+_SLASH_COMMENTS = {
+    "javascript", "typescript", "go", "java", "php", "rust", "csharp", "terraform",
+}
 
 
-@dataclass
+@dataclass(frozen=True)
 class SASTRule:
     """A single pattern-based security rule."""
+
     id: str
     title: str
     description: str
     severity: Severity
     pattern: re.Pattern[str]
-    languages: list[str]          # e.g. ["python", "javascript"]
+    languages: list[str]
     cwe_id: Optional[str] = None
     owasp_category: Optional[str] = None
     fix_hint: Optional[str] = None
     confidence: float = 0.8
-    file_patterns: list[str] = field(default_factory=list)  # e.g. ["*.py"]
-    negative_pattern: Optional[re.Pattern[str]] = None  # If matched, suppress finding
-
-
-def _severity_from_str(s: str) -> Severity:
-    return Severity(s.lower())
+    file_patterns: list[str] = field(default_factory=list)
+    # Suppresses the rule for a whole file when it matches anywhere in it.
+    negative_pattern: Optional[re.Pattern[str]] = None
+    vulnerability_type: VulnerabilityType = VulnerabilityType.SAST
+    # Report at most one match per file, for rules about something missing.
+    once: bool = False
+    # For flow rules: where untrusted values come from, and the sink template.
+    source: Optional[str] = None
+    template: str = ""
 
 
 def load_rules_from_yaml(yaml_path: Path) -> list[SASTRule]:
-    """Parse a YAML rule file into SASTRule objects."""
-    try:
-        data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return []
-
-    if not isinstance(data, dict) or "rules" not in data:
-        return []
-
-    rules: list[SASTRule] = []
-    for r in data["rules"]:
+    """Parse a rule file. An invalid rule raises, so a typo cannot silently
+    disable a check."""
+    flags = re.IGNORECASE | re.MULTILINE
+    data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    rules = []
+    for raw in (data or {}).get("rules", []):
         try:
-            negative = None
-            if r.get("negative_pattern"):
-                negative = re.compile(r["negative_pattern"], re.IGNORECASE | re.MULTILINE)
-
+            negative = raw.get("negative_pattern")
+            source, template = raw.get("source"), raw["pattern"]
+            if source and "{value}" not in template:
+                raise ValueError("a rule with a source needs {value} in its pattern")
             rules.append(SASTRule(
-                id=r["id"],
-                title=r["title"],
-                description=r.get("description", ""),
-                severity=_severity_from_str(r.get("severity", "medium")),
-                pattern=re.compile(r["pattern"], re.IGNORECASE | re.MULTILINE),
-                languages=r.get("languages", []),
-                cwe_id=r.get("cwe_id"),
-                owasp_category=r.get("owasp_category"),
-                fix_hint=r.get("fix_hint"),
-                confidence=float(r.get("confidence", 0.8)),
-                file_patterns=r.get("file_patterns", []),
-                negative_pattern=negative,
+                id=raw["id"],
+                title=raw["title"],
+                description=raw.get("description", ""),
+                severity=Severity(raw.get("severity", "medium").lower()),
+                pattern=re.compile(template.replace("{value}", f"(?:{source})") if source else template, flags),
+                languages=raw.get("languages", []),
+                cwe_id=raw.get("cwe_id"),
+                owasp_category=raw.get("owasp_category"),
+                fix_hint=raw.get("fix_hint"),
+                confidence=float(raw.get("confidence", 0.8)),
+                file_patterns=raw.get("file_patterns", []),
+                negative_pattern=re.compile(negative, flags) if negative else None,
+                vulnerability_type=VulnerabilityType(raw.get("type", "sast")),
+                once=bool(raw.get("once", False)),
+                source=source,
+                template=template,
             ))
-        except (KeyError, re.error):
-            continue
-
+        except (KeyError, ValueError, re.error) as error:
+            raise ValueError(f"Invalid rule {raw.get('id', '?')} in {yaml_path.name}: {error}") from error
     return rules
 
 
+@lru_cache(maxsize=8)
 def load_all_rules(rules_dir: Path | None = None) -> list[SASTRule]:
-    """Load all YAML rule files from the rules directory."""
-    if rules_dir is None:
-        rules_dir = Path(__file__).parent / "rules"
-
-    all_rules: list[SASTRule] = []
-    if not rules_dir.is_dir():
-        return all_rules
-
-    for yaml_file in sorted(rules_dir.glob("*.yaml")):
-        all_rules.extend(load_rules_from_yaml(yaml_file))
-    for yml_file in sorted(rules_dir.glob("*.yml")):
-        all_rules.extend(load_rules_from_yaml(yml_file))
-
-    return all_rules
+    """Load every rule file, sorted by name."""
+    folder = rules_dir or Path(__file__).parent / "rules"
+    return [rule for path in sorted(folder.glob("*.y*ml")) for rule in load_rules_from_yaml(path)]
 
 
-# ---------------------------------------------------------------------------
-# Extension → language mapping for rule filtering
-# ---------------------------------------------------------------------------
-_EXT_LANG: dict[str, str] = {
-    ".py": "python",
-    ".js": "javascript",
-    ".ts": "typescript",
-    ".tsx": "typescript",
-    ".jsx": "javascript",
-    ".go": "go",
-    ".rb": "ruby",
-    ".java": "java",
-    ".php": "php",
-    ".rs": "rust",
-    ".cs": "csharp",
-    ".html": "html",
-    ".sql": "sql",
-    ".yaml": "yaml",
-    ".yml": "yaml",
-    ".json": "json",
-    ".xml": "xml",
-    ".tf": "terraform",
-    ".hcl": "terraform",
-    ".sh": "shell",
-}
+def language_of(path: Path) -> str | None:
+    """Return the rule language for a file, or None when no rules apply."""
+    if path.name.lower() == "dockerfile" or path.name.lower().startswith("dockerfile."):
+        return "docker"
+    return _LANGUAGES.get(path.suffix.lower())
+
+
+def _is_comment(line: str, language: str) -> bool:
+    if language in _HASH_COMMENTS and line.startswith("#"):
+        return True
+    return language in _SLASH_COMMENTS and line.startswith(("//", "/*", "* "))
+
+
+_FUNCTION_EDGE = re.compile(r"(?:func|def|async def|class|function|async function|export)\b|\}")
+_ASSIGNMENT = re.compile(r"\s*(?:(?:const|let|var)\s+)?(\w+)(?:\s*,\s*\w+)*\s*(?::=|=(?!=))(.*)")
+
+
+def _flow_matches(rule: SASTRule, lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Lines where a value from the rule's source reaches its sink.
+
+    This follows plain assignments inside one function. It does not see calls
+    into other functions, so it misses some flows rather than guessing.
+    """
+    source = re.compile(rule.source or "", re.IGNORECASE)
+    tainted: set[str] = set()
+    matches = []
+    for number, line in lines:
+        if _FUNCTION_EDGE.match(line):
+            tainted = set()
+        names = "|".join(sorted(map(re.escape, tainted)))
+        value = f"(?:{rule.source}" + (rf"|\b(?:{names})\b" if names else "") + ")"
+        reached = re.search(rule.template.replace("{value}", value), line, re.IGNORECASE)
+        if reached:
+            matches.append((number, line))
+        assignment = _ASSIGNMENT.match(line)
+        if assignment:
+            target, expression = assignment.groups()
+            used = names and re.search(rf"\b(?:{names})\b", expression)
+            if not reached and (source.search(expression) or used):
+                tainted.add(target)
+            else:
+                tainted.discard(target)
+    return matches
 
 
 def scan_file_with_rules(
@@ -126,71 +153,52 @@ def scan_file_with_rules(
     *,
     max_file_size_kb: int = 500,
 ) -> list[Finding]:
-    """Scan a single file against SAST rules.
-
-    Returns a list of Finding objects for each matched rule.
-    """
-    findings: list[Finding] = []
-    rel_path = str(file_path.relative_to(repo_root)).replace("\\", "/")
-
-    # Determine file language
-    ext = file_path.suffix.lower()
-    file_lang = _EXT_LANG.get(ext)
-    if file_lang is None:
-        return findings
-
-    # Skip large files
+    """Scan one file against every applicable rule."""
+    language = language_of(file_path)
+    if language is None:
+        return []
     try:
-        file_size = file_path.stat().st_size
-    except OSError:
-        return findings
-    if file_size > max_file_size_kb * 1024:
-        return findings
-
-    try:
+        if file_path.stat().st_size > max_file_size_kb * 1024:
+            return []
         content = file_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        return findings
+        return []
 
-    lines = content.splitlines()
-
+    relative = file_path.relative_to(repo_root).as_posix()
+    lines = [
+        (number, line) for number, line in enumerate(content.splitlines(), start=1)
+        if len(line) <= MAX_LINE_LENGTH and not _is_comment(line.strip(), language)
+    ]
+    findings: list[Finding] = []
     for rule in rules:
-        # Check language applicability
-        if rule.languages and file_lang not in rule.languages:
+        if rule.languages and language not in rule.languages:
             continue
-
-        # Check file pattern applicability
-        if rule.file_patterns:
-            matched = any(
-                file_path.match(pat) for pat in rule.file_patterns
-            )
-            if not matched:
-                continue
-
-        # Check negative pattern (suppress if matched)
+        if rule.file_patterns and not any(file_path.match(pattern) for pattern in rule.file_patterns):
+            continue
         if rule.negative_pattern and rule.negative_pattern.search(content):
             continue
-
-        # Run the pattern against each line
-        for line_num, line in enumerate(lines, start=1):
-            if rule.pattern.search(line):
-                snippet = line.strip()[:200]
-                findings.append(Finding(
-                    title=rule.title,
-                    description=rule.description,
-                    severity=rule.severity,
-                    vulnerability_type=VulnerabilityType.SAST,
-                    cwe_id=rule.cwe_id,
-                    owasp_category=rule.owasp_category,
-                    file_path=rel_path,
-                    line_start=line_num,
-                    line_end=line_num,
-                    code_snippet=snippet,
-                    rule_id=rule.id,
-                    confidence=rule.confidence,
-                    fix_suggestion=None,  # Fix generation is in Phase 2
-                ))
-
+        matches = (
+            _flow_matches(rule, lines) if rule.source
+            else [(number, line) for number, line in lines if rule.pattern.search(line)]
+        )
+        for number, line in matches:
+            findings.append(Finding(
+                title=rule.title,
+                description=rule.description,
+                severity=rule.severity,
+                vulnerability_type=rule.vulnerability_type,
+                cwe_id=rule.cwe_id,
+                owasp_category=rule.owasp_category,
+                file_path=relative,
+                line_start=number,
+                line_end=number,
+                code_snippet=redact(line.strip())[:300],
+                rule_id=rule.id,
+                confidence=rule.confidence,
+                metadata={"fix_hint": rule.fix_hint} if rule.fix_hint else {},
+            ))
+            if rule.once:
+                break
     return findings
 
 
@@ -200,22 +208,10 @@ def scan_directory_with_rules(
     excluded_dirs: list[str] | None = None,
     max_file_size_kb: int = 500,
 ) -> list[Finding]:
-    """Recursively scan a directory tree with SAST rules."""
-    root = Path(repo_path)
-    if rules is None:
-        rules = load_all_rules()
-    if excluded_dirs is None:
-        excluded_dirs = ["node_modules", ".git", "__pycache__", "vendor",
-                         "dist", "build", ".next", "venv", ".venv"]
-    exclude_set = set(excluded_dirs)
-    all_findings: list[Finding] = []
-
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in exclude_set]
-        for fname in filenames:
-            fpath = Path(dirpath) / fname
-            all_findings.extend(
-                scan_file_with_rules(fpath, root, rules, max_file_size_kb=max_file_size_kb)
-            )
-
-    return all_findings
+    """Scan a folder with the pattern rules."""
+    project = collect_files(repo_path, excluded_dirs)
+    active = load_all_rules() if rules is None else rules
+    return [
+        finding for path, _ in project
+        for finding in scan_file_with_rules(path, project.root, active, max_file_size_kb=max_file_size_kb)
+    ]

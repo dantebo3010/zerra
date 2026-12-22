@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import urllib.request
+from urllib.parse import quote
 import urllib.error
 from base64 import b64encode
 from typing import Any, Optional
@@ -27,7 +28,7 @@ class GitHubClient:
     def __init__(self, token: str) -> None:
         self._token = token
         self._headers = {
-            "Authorization": f"Bearer {token}",
+            **({"Authorization": f"Bearer {token}"} if token else {}),
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "Zerra-Security-Scanner/1.0",
@@ -65,8 +66,8 @@ class GitHubClient:
                 return json.loads(resp_body)
         except urllib.error.HTTPError as exc:
             error_body = exc.read().decode("utf-8", errors="ignore")
-            logger.error("GitHub API %s %s → %d: %s", method, path, exc.code, error_body)
-            raise RuntimeError(f"GitHub API error {exc.code}: {error_body}") from exc
+            logger.error("GitHub API %s %s -> %d: %s", method, path, exc.code, error_body[:500])
+            raise RuntimeError(f"GitHub API error {exc.code}: {error_body[:500]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"GitHub API connection failed: {exc}") from exc
 
@@ -127,7 +128,7 @@ class GitHubClient:
 
         Returns (content, sha).
         """
-        data = self._get(f"/repos/{owner}/{repo}/contents/{path}?ref={branch}")
+        data = self._get(f"/repos/{owner}/{repo}/contents/{quote(path)}?ref={quote(branch, safe='')}")
         import base64
         content = base64.b64decode(data["content"]).decode("utf-8")
         return content, data["sha"]
@@ -151,7 +152,7 @@ class GitHubClient:
         if sha:
             payload["sha"] = sha
 
-        return self._request("PUT", f"/repos/{owner}/{repo}/contents/{path}", payload)
+        return self._request("PUT", f"/repos/{owner}/{repo}/contents/{quote(path)}", payload)
 
     # ── Pull Request operations ──────────────────────
 
@@ -190,6 +191,49 @@ class GitHubClient:
             f"/repos/{owner}/{repo}/issues/{pr_number}/comments",
             {"body": body},
         )
+
+    def list_pr_files(self, owner: str, repo: str, pr_number: int) -> list[str]:
+        """Paths added or changed by a pull request. GitHub returns 3,000 at most."""
+        paths: list[str] = []
+        for page in range(1, 31):
+            batch = self._get(f"/repos/{owner}/{repo}/pulls/{pr_number}/files?per_page=100&page={page}")
+            paths += [item["filename"] for item in batch if item.get("status") != "removed"]
+            if len(batch) < 100:
+                break
+        return paths
+
+    def upsert_pr_comment(self, owner: str, repo: str, pr_number: int, marker: str, body: str) -> dict[str, Any]:
+        """Update the comment that contains ``marker``, or create it."""
+        for page in range(1, 11):
+            comments = self._get(f"/repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100&page={page}")
+            for comment in comments:
+                if (comment.get("body") or "").startswith(marker):
+                    return self._patch(f"/repos/{owner}/{repo}/issues/comments/{comment['id']}", {"body": body})
+            if len(comments) < 100:
+                break
+        return self.comment_on_pr(owner, repo, pr_number, body)
+
+    def set_commit_status(self, owner: str, repo: str, sha: str, state: str, description: str) -> dict[str, Any]:
+        """Show a pass or fail on a commit."""
+        return self._post(
+            f"/repos/{owner}/{repo}/statuses/{sha}",
+            {"state": state, "description": description[:140], "context": "zerra/scan"},
+        )
+
+    def create_issue(self, owner: str, repo: str, title: str, body: str, labels: list[str]) -> dict[str, Any]:
+        """Open an issue."""
+        return self._post(f"/repos/{owner}/{repo}/issues", {"title": title, "body": body, "labels": labels})
+
+    def find_open_issue(self, owner: str, repo: str, marker: str) -> dict[str, Any] | None:
+        """Find an open issue whose body contains ``marker``."""
+        for page in range(1, 11):
+            issues = self._get(f"/repos/{owner}/{repo}/issues?state=open&labels=security&per_page=100&page={page}")
+            for issue in issues:
+                if marker in (issue.get("body") or ""):
+                    return issue
+            if len(issues) < 100:
+                break
+        return None
 
     def comment_on_commit(
         self,

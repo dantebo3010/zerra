@@ -13,7 +13,7 @@
 
 - name: "security-rule"
   color: "e11d48"
-  description: "New or improved Semgrep / secret-scan rule"
+  description: "New or improved code or secret rule"
 
 - name: "documentation"
   color: "0075ca"
@@ -88,15 +88,15 @@
 # ─── Area / Component ──────────────────────────────────────────────────────
 - name: "area: webhook"
   color: "bfd4f2"
-  description: "NestJS webhook ingestion service"
+  description: "GitHub webhook and pull request reviews"
 
 - name: "area: scanner"
   color: "bfd4f2"
-  description: "Go scanner worker (Semgrep, Syft, OSV)"
+  description: "Code rules, secrets and dependencies"
 
 - name: "area: agent"
   color: "bfd4f2"
-  description: "Python AI agent / LangGraph orchestration"
+  description: "Python API, fixes and runtime protection"
 
 - name: "area: frontend"
   color: "bfd4f2"

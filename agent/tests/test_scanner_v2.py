@@ -73,38 +73,30 @@ def test_end_to_end_repo_scanner(tmp_path):
 
 
 def test_database_persistence_and_stats(tmp_path):
-    temp_db_path = str(tmp_path / "zerra_test.db")
-    db = ZerraDatabase(temp_db_path)
-    # Verify seed data
-    db.seed_demo_data_if_empty()
-    repos = db.list_repos()
-    assert len(repos) >= 3
+    db = ZerraDatabase(str(tmp_path / "zerra_test.db"))
+    assert db.list_repos() == [] and db.list_scans() == []
 
-    scans = db.list_scans()
-    assert len(scans) >= 2
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text('import os\nos.system("ping " + host)\n')
+    repo = db.save_repo({"id": "custom-123", "url": str(project), "branch": "main"})
+    result = RepoScanner().scan(ScanConfig(repo_url=repo["url"], mode=ScanMode.QUICK))
+    assert result.findings
+    db.save_scan(result)
 
-    findings = db.list_findings()
-    assert len(findings) >= 3
+    # The stored scan must keep the grade and counts of the real one.
+    stored = db.list_scans()[0]
+    assert stored["security_score"] == result.security_score
+    assert stored["critical_count"] == result.critical_count
+    assert stored["high_count"] == result.high_count
+    assert db.get_scan(result.id)["security_score"] == result.security_score
+    assert db.get_repo("custom-123")["last_scan_id"] == result.id
+    assert db.get_stats()["total_findings"] == len(result.findings)
 
-    stats = db.get_stats()
-    assert stats["total_repos"] >= 3
-    assert stats["total_findings"] >= 3
-    assert stats["overall_grade"] in ["A+", "A", "B", "C", "D", "F"]
-
-    # Insert custom repo
-    custom_repo = {
-        "id": "custom-123",
-        "url": "https://github.com/test-org/secure-app",
-        "branch": "main",
-        "auto_scan": True,
-        "scan_mode": "deep",
-    }
-    saved = db.save_repo(custom_repo)
-    assert saved["url"] == "https://github.com/test-org/secure-app"
-
-    fetched = db.get_repo("custom-123")
-    assert fetched is not None
-    assert fetched["branch"] == "main"
+    finding = db.get_finding(result.findings[0].id)
+    assert finding.title == result.findings[0].title
+    assert finding.metadata["repo_url"] == str(project)
+    assert db.get_finding("missing") is None
 
 
 def test_notification_dispatcher():

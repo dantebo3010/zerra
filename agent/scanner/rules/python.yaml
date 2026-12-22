@@ -4,7 +4,7 @@ rules:
     title: "SQL Injection via f-string"
     description: "SQL query constructed using an f-string with user-controlled input. Use parameterized queries instead."
     severity: critical
-    pattern: '(?:execute|executemany|cursor\.execute)\s*\(\s*f["\x27]'
+    pattern: '(?:execute|executemany)\s*\(\s*f(?:["\x27]{3}|["\x27].*\{(?!(?-i:_?[A-Z][A-Z0-9_]*)\}))'
     languages: [python]
     cwe_id: "CWE-89"
     owasp_category: "A03:2021 Injection"
@@ -67,6 +67,18 @@ rules:
     fix_hint: "Validate and allowlist destination URLs. Block internal/private IP ranges."
     confidence: 0.7
 
+  - id: zerra/python/ssrf-user-controlled-url
+    title: "User-Controlled URL Reaches an HTTP Client"
+    description: "A value from the request decides where the server connects. An attacker can use it to reach internal services or cloud metadata."
+    severity: high
+    source: 'request\.(?:args|form|values|json|GET|POST|query_params)(?:\.get\([^)]*\)|\[[^\]]*\])'
+    pattern: '(?:requests|httpx|session)\.(?:get|post|put|delete|patch|head|request)\(.*{value}|urlopen\(.*{value}'
+    languages: [python]
+    cwe_id: "CWE-918"
+    owasp_category: "A10:2021 SSRF"
+    fix_hint: "Allow only expected schemes and hosts, reject private addresses, and check every redirect again."
+    confidence: 0.8
+
   # ─── Insecure Deserialization ───────────────────────
   - id: zerra/python/pickle-load
     title: "Insecure Deserialization (pickle)"
@@ -97,8 +109,7 @@ rules:
     title: "Unsafe YAML Loading"
     description: "yaml.load() without Loader=SafeLoader can execute arbitrary Python objects."
     severity: high
-    pattern: 'yaml\.\s*load\s*\([^)]*(?<!Loader\s*=\s*SafeLoader)\)'
-    negative_pattern: 'yaml\.safe_load'
+    pattern: 'yaml\.\s*load(?:_all)?\s*\((?!.*Safe)'
     languages: [python]
     cwe_id: "CWE-502"
     fix_hint: "Use yaml.safe_load() or yaml.load(data, Loader=yaml.SafeLoader)."
@@ -109,7 +120,7 @@ rules:
     title: "Path Traversal"
     description: "File path constructed from user input without sanitization. May allow reading arbitrary files."
     severity: high
-    pattern: 'open\s*\(\s*(?:f["\x27]|.*\+|.*\.format|.*%\s*\()'
+    pattern: '(?<!\w)open\s*\(\s*(?:f["\x27]|.*\+|.*\.format|.*%\s*\()'
     languages: [python]
     cwe_id: "CWE-22"
     owasp_category: "A01:2021 Broken Access Control"
@@ -121,7 +132,7 @@ rules:
     title: "Hardcoded Password"
     description: "Password appears to be hardcoded in source code."
     severity: high
-    pattern: '(?:password|passwd|pwd|secret)\s*=\s*["\x27][^"\x27]{4,}["\x27]'
+    pattern: '(?:password|passwd|pwd|secret)\s*=\s*["\x27](?!(?:password|passwd|pwd|secret)["\x27])[^"\x27]{4,}["\x27]'
     languages: [python]
     cwe_id: "CWE-798"
     fix_hint: "Store secrets in environment variables or a secrets manager."
@@ -180,3 +191,14 @@ rules:
     cwe_id: "CWE-95"
     fix_hint: "Avoid exec(). Use structured data and function dispatch instead."
     confidence: 0.65
+
+  - id: zerra/python/sql-injection-built-query
+    title: "SQL Query Built From Variables"
+    description: "A SQL statement is assembled by joining strings, so a value can change the query's meaning."
+    severity: high
+    pattern: '=\s*(?:f["\x27](?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*\{|["\x27](?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*["\x27]\s*(?:\+|%)\s*\(?\w)'
+    languages: [python]
+    cwe_id: "CWE-89"
+    owasp_category: "A03:2021 Injection"
+    fix_hint: "Keep the query constant and pass values as execute() parameters."
+    confidence: 0.75

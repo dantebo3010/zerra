@@ -61,7 +61,7 @@ class TeamsChannel:
 
         # Build findings table
         finding_rows: list[dict[str, Any]] = []
-        for f in sorted(findings, key=lambda x: x.severity.value)[:10]:
+        for f in sorted(findings, key=lambda x: x.severity.rank)[:10]:
             color = _SEVERITY_COLORS.get(f.severity, "default")
             finding_rows.append({
                 "type": "TableRow",

@@ -1,290 +1,261 @@
-"""Software Composition Analysis (SCA) for Zerra scanner.
+"""Check dependencies against the OSV.dev vulnerability database.
 
-Parses dependency manifests (package.json, requirements.txt, go.mod, etc.)
-and checks known vulnerabilities via the OSV.dev API.
+Only package names and versions leave the machine.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
+import threading
 import urllib.request
-import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
+from agent.scanner.files import ProjectFiles, collect_files
+from agent.scanner.manifests import Dependency, collect_dependencies
 from agent.scanner.models import Finding, Severity, VulnerabilityType
 
-
-# ---------------------------------------------------------------------------
-# Manifest parsers
-# ---------------------------------------------------------------------------
-
-def _parse_package_json(manifest_path: Path) -> list[dict[str, str]]:
-    """Extract dependencies from package.json."""
-    deps: list[dict[str, str]] = []
-    try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return deps
-
-    for section in ("dependencies", "devDependencies"):
-        for name, version in data.get(section, {}).items():
-            clean = re.sub(r"[~^>=<]", "", version).strip()
-            deps.append({"name": name, "version": clean, "ecosystem": "npm"})
-    return deps
-
-
-def _parse_requirements_txt(manifest_path: Path) -> list[dict[str, str]]:
-    """Extract dependencies from requirements.txt."""
-    deps: list[dict[str, str]] = []
-    try:
-        lines = manifest_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return deps
-
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("-"):
-            continue
-        # Parse formats: package==1.0.0, package>=1.0.0, package~=1.0.0
-        match = re.match(r"^([A-Za-z0-9_\-\.]+)\s*(?:[=~!<>]+\s*)?(\S*)", line)
-        if match:
-            name, version = match.group(1), match.group(2)
-            deps.append({"name": name, "version": version or "latest", "ecosystem": "PyPI"})
-    return deps
-
-
-def _parse_go_mod(manifest_path: Path) -> list[dict[str, str]]:
-    """Extract dependencies from go.mod."""
-    deps: list[dict[str, str]] = []
-    try:
-        content = manifest_path.read_text(encoding="utf-8")
-    except OSError:
-        return deps
-
-    in_require = False
-    for line in content.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("require ("):
-            in_require = True
-            continue
-        if stripped == ")" and in_require:
-            in_require = False
-            continue
-        if in_require:
-            parts = stripped.split()
-            if len(parts) >= 2 and not parts[0].startswith("//"):
-                deps.append({
-                    "name": parts[0],
-                    "version": parts[1].lstrip("v"),
-                    "ecosystem": "Go",
-                })
-        elif stripped.startswith("require "):
-            parts = stripped.replace("require ", "").split()
-            if len(parts) >= 2:
-                deps.append({
-                    "name": parts[0],
-                    "version": parts[1].lstrip("v"),
-                    "ecosystem": "Go",
-                })
-    return deps
-
-
-def _parse_gemfile(manifest_path: Path) -> list[dict[str, str]]:
-    """Extract dependencies from Gemfile."""
-    deps: list[dict[str, str]] = []
-    try:
-        lines = manifest_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return deps
-
-    for line in lines:
-        match = re.match(r"""^\s*gem\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?""", line)
-        if match:
-            deps.append({
-                "name": match.group(1),
-                "version": (match.group(2) or "latest").lstrip("~> >="),
-                "ecosystem": "RubyGems",
-            })
-    return deps
-
-
-def _parse_composer_json(manifest_path: Path) -> list[dict[str, str]]:
-    """Extract dependencies from composer.json."""
-    deps: list[dict[str, str]] = []
-    try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return deps
-
-    for section in ("require", "require-dev"):
-        for name, version in data.get(section, {}).items():
-            if name == "php" or name.startswith("ext-"):
-                continue
-            clean = re.sub(r"[~^>=<|]", "", version).strip()
-            deps.append({"name": name, "version": clean, "ecosystem": "Packagist"})
-    return deps
-
-
-# Maps manifest filenames → parser functions
-MANIFEST_PARSERS: dict[str, Any] = {
-    "package.json": _parse_package_json,
-    "requirements.txt": _parse_requirements_txt,
-    "go.mod": _parse_go_mod,
-    "Gemfile": _parse_gemfile,
-    "composer.json": _parse_composer_json,
+_OSV = "https://api.osv.dev/v1"
+_BATCH_SIZE = 500
+_MAX_RESPONSE = 32 * 1024 * 1024
+_LABELS = {
+    "CRITICAL": Severity.CRITICAL, "HIGH": Severity.HIGH,
+    "MODERATE": Severity.MEDIUM, "MEDIUM": Severity.MEDIUM, "LOW": Severity.LOW,
 }
+_advisories: dict[str, dict[str, Any]] = {}
+_advisories_lock = threading.Lock()
 
 
-# ---------------------------------------------------------------------------
-# OSV.dev vulnerability lookup
-# ---------------------------------------------------------------------------
-
-_OSV_API_URL = "https://api.osv.dev/v1/query"
+class OSVUnavailable(RuntimeError):
+    """OSV.dev could not be reached."""
 
 
-def _osv_severity_to_zerra(osv_severity: str) -> Severity:
-    """Map OSV severity labels to Zerra severity."""
-    mapping = {
-        "CRITICAL": Severity.CRITICAL,
-        "HIGH": Severity.HIGH,
-        "MODERATE": Severity.MEDIUM,
-        "MEDIUM": Severity.MEDIUM,
-        "LOW": Severity.LOW,
-    }
-    return mapping.get(osv_severity.upper(), Severity.MEDIUM)
-
-
-def _query_osv(package_name: str, version: str, ecosystem: str) -> list[dict[str, Any]]:
-    """Query the OSV.dev API for known vulnerabilities.
-
-    Returns a list of vulnerability dicts from the OSV response.
-    Falls back gracefully if the API is unreachable.
-    """
-    payload = json.dumps({
-        "version": version,
-        "package": {"name": package_name, "ecosystem": ecosystem},
-    }).encode("utf-8")
-
+def _request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     request = urllib.request.Request(
-        _OSV_API_URL,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
+        f"{_OSV}{path}",
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Content-Type": "application/json", "User-Agent": "zerra-scanner"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            return json.loads(response.read(_MAX_RESPONSE))
+    except (OSError, ValueError) as error:
+        raise OSVUnavailable(str(error)) from error
+
+
+def _advisory(advisory_id: str) -> dict[str, Any]:
+    with _advisories_lock:
+        cached = _advisories.get(advisory_id)
+    if cached is None:
+        cached = _request(f"/vulns/{advisory_id}")
+        with _advisories_lock:
+            if len(_advisories) > 5000:
+                _advisories.clear()
+            _advisories[advisory_id] = cached
+    return cached
+
+
+def query_osv(dependencies: list[Dependency]) -> dict[Dependency, list[dict[str, Any]]]:
+    """Look up every dependency and return its advisories."""
+    matches: dict[Dependency, list[str]] = {}
+    for start in range(0, len(dependencies), _BATCH_SIZE):
+        chunk = dependencies[start:start + _BATCH_SIZE]
+        answer = _request("/querybatch", {"queries": [
+            {"version": d.version, "package": {"name": d.name, "ecosystem": d.ecosystem}} for d in chunk
+        ]})
+        for dependency, result in zip(chunk, answer.get("results", []), strict=False):
+            ids = [vuln["id"] for vuln in (result or {}).get("vulns", [])]
+            if ids:
+                matches[dependency] = ids
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        unique = sorted({advisory_id for ids in matches.values() for advisory_id in ids})
+        details = dict(zip(unique, pool.map(_advisory, unique), strict=True))
+    return {dependency: [details[i] for i in ids] for dependency, ids in matches.items()}
+
+
+def cvss3_score(vector: str) -> float | None:
+    """Compute the base score of a CVSS 3.x vector string."""
+    metrics = dict(part.split(":", 1) for part in vector.split("/")[1:] if ":" in part)
+    try:
+        changed = metrics["S"] == "C"
+        impact_weight = {"H": 0.56, "L": 0.22, "N": 0.0}
+        remaining = math.prod(1 - impact_weight[metrics[key]] for key in "CIA")
+        base = 1 - remaining
+        impact = 7.52 * (base - 0.029) - 3.25 * (base - 0.02) ** 15 if changed else 6.42 * base
+        privileges = {"N": 0.85, "L": 0.68 if changed else 0.62, "H": 0.5 if changed else 0.27}
+        exploitability = (
+            8.22
+            * {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}[metrics["AV"]]
+            * {"L": 0.77, "H": 0.44}[metrics["AC"]]
+            * privileges[metrics["PR"]]
+            * {"N": 0.85, "R": 0.62}[metrics["UI"]]
+        )
+    except KeyError:
+        return None
+    if impact <= 0:
+        return 0.0
+    total = min((impact + exploitability) * (1.08 if changed else 1), 10)
+    # The specification's round-up, done in integers to avoid float error.
+    scaled = round(total * 100_000)
+    return scaled / 100_000 if scaled % 10_000 == 0 else (scaled // 10_000 + 1) / 10
+
+
+def _severity(advisory: dict[str, Any]) -> tuple[Severity, float | None]:
+    vectors = [item.get("score", "") for item in advisory.get("severity", []) if item.get("type") == "CVSS_V3"]
+    score = next((value for vector in vectors if (value := cvss3_score(vector)) is not None), None)
+    label = str((advisory.get("database_specific") or {}).get("severity", "")).upper()
+    if label in _LABELS:
+        return _LABELS[label], score
+    if score is None:
+        return Severity.MEDIUM, None
+    if score >= 9:
+        return Severity.CRITICAL, score
+    if score >= 7:
+        return Severity.HIGH, score
+    return (Severity.MEDIUM if score >= 4 else Severity.LOW), score
+
+
+def version_key(version: str) -> tuple[tuple[int, ...], bool]:
+    """Order versions numerically, with pre-releases before their release."""
+    main, _, suffix = version.lstrip("v").partition("-")
+    numbers = [int(part) for part in re.findall(r"\d+", main)[:6]]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()
+    is_final = not suffix and not re.search(r"\d(?:a|b|rc|dev|alpha|beta)", main, re.IGNORECASE)
+    return tuple(numbers), is_final
+
+
+def _fixed_version(advisory: dict[str, Any], dependency: Dependency) -> str | None:
+    """The first release after the installed one that fixes the advisory."""
+    current = version_key(dependency.version)
+    candidates = [
+        event["fixed"]
+        for affected in advisory.get("affected", [])
+        if (affected.get("package") or {}).get("name", "").lower() == dependency.name.lower()
+        for item in affected.get("ranges", []) if item.get("type") != "GIT"
+        for event in item.get("events", []) if "fixed" in event
+    ]
+    newer = [version for version in candidates if version_key(version) > current]
+    return min(newer, key=version_key) if newer else None
+
+
+def build_finding(dependency: Dependency, advisories: list[dict[str, Any]]) -> Finding:
+    """Combine every advisory for one package, since one upgrade fixes them."""
+    details = []
+    seen: set[str] = set()
+    for advisory in advisories:
+        names = {advisory["id"], *advisory.get("aliases", [])}
+        if names & seen or advisory.get("withdrawn"):
+            continue
+        seen |= names
+        severity, score = _severity(advisory)
+        details.append({
+            "id": advisory["id"],
+            "cve": next((name for name in sorted(names) if name.startswith("CVE-")), None),
+            "summary": advisory.get("summary") or (advisory.get("details") or "")[:160],
+            "severity": severity.value,
+            "cvss_score": score,
+            "fixed_version": _fixed_version(advisory, dependency),
+            "cwe_ids": (advisory.get("database_specific") or {}).get("cwe_ids") or [],
+        })
+    details.sort(key=lambda item: (Severity(item["severity"]).rank, -(item["cvss_score"] or 0)))
+    worst = details[0]
+    fixes = [item["fixed_version"] for item in details if item["fixed_version"]]
+    fixed = max(fixes, key=version_key) if fixes else None
+    count = len(details)
+    noun = "vulnerability" if count == 1 else "vulnerabilities"
+    listing = "\n".join(f"- {item['cve'] or item['id']} ({item['severity']}): {item['summary']}" for item in details[:10])
+    if count > 10:
+        listing += f"\n- and {count - 10} more"
+    qualifier = "" if dependency.pinned else (
+        f"\n\nThe manifest allows a range, so {dependency.version} is the oldest version it permits. "
+        "The installed version may be newer."
+    )
+    return Finding(
+        title=f"{dependency.name} {dependency.version} has {count} known {noun}",
+        description=f"{worst['summary']}\n\n{listing}{qualifier}",
+        severity=Severity(worst["severity"]),
+        vulnerability_type=VulnerabilityType.SCA,
+        cwe_id=worst["cwe_ids"][0] if worst["cwe_ids"] else "CWE-1395",
+        cvss_score=worst["cvss_score"],
+        owasp_category="A06:2021 Vulnerable and Outdated Components",
+        file_path=dependency.manifest,
+        line_start=dependency.line,
+        line_end=dependency.line,
+        code_snippet=dependency.snippet,
+        rule_id=f"zerra/sca/{dependency.ecosystem.lower()}/{dependency.name.lower()}",
+        confidence=0.95 if dependency.pinned else 0.6,
+        package_name=dependency.name,
+        package_version=dependency.version,
+        fixed_version=fixed,
+        cve_id=worst["cve"],
+        references=[f"https://osv.dev/vulnerability/{item['id']}" for item in details[:5]],
+        metadata={
+            "ecosystem": dependency.ecosystem,
+            "advisories": details,
+            "fix_hint": f"Upgrade {dependency.name} to {fixed} or later." if fixed
+                        else f"No fixed release exists yet. Consider replacing {dependency.name}.",
+        },
     )
 
+
+def _imported(project: ProjectFiles, names: dict[str, set[str]]) -> set[tuple[str, str]]:
+    """Which npm and Go packages the project's own source imports."""
+    used: set[tuple[str, str]] = set()
+    patterns = {
+        "npm": (re.compile(r"""(?:from|require\(|import\(|import)\s*['"]([^'"./][^'"]*)['"]"""),
+                {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}),
+        "Go": (re.compile(r"""^\s*(?:import\s+)?(?:[\w.]+\s+)?"([^"\s]+/[^"\s]+)"\s*$""", re.M), {".go"}),
+    }
+    for path, _ in project:
+        for ecosystem, (pattern, suffixes) in patterns.items():
+            if path.suffix not in suffixes or not names.get(ecosystem):
+                continue
+            try:
+                if path.stat().st_size > 500 * 1024:
+                    continue
+                modules = pattern.findall(path.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+            for module in modules:
+                parts = module.split("/")
+                for length in range(1, len(parts) + 1):
+                    name = "/".join(parts[:length])
+                    if name in names[ecosystem]:
+                        used.add((ecosystem, name))
+    return used
+
+
+def scan_dependencies(project: ProjectFiles) -> tuple[list[Finding], list[Dependency], list[str]]:
+    """Return ``(findings, dependencies, warnings)`` for a project."""
+    dependencies, warnings = collect_dependencies(project)
+    versioned = [item for item in dependencies if item.version]
+    if not versioned:
+        return [], dependencies, warnings
     try:
-        with urllib.request.urlopen(request, timeout=10) as resp:
-            data = json.loads(resp.read())
-            return data.get("vulns", [])
-    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, OSError):
-        return []
+        matches = query_osv(versioned)
+    except OSVUnavailable:
+        warnings.append("Dependencies were not checked: OSV.dev could not be reached.")
+        return [], dependencies, warnings
+
+    names: dict[str, set[str]] = {}
+    for item in matches:
+        names.setdefault(item.ecosystem, set()).add(item.name)
+    used = _imported(project, names)
+    findings = []
+    for item, advisories in matches.items():
+        if all(advisory.get("withdrawn") for advisory in advisories):
+            continue
+        finding = build_finding(item, advisories)
+        if item.ecosystem in ("npm", "Go"):
+            finding.is_reachable = (item.ecosystem, item.name) in used
+        findings.append(finding)
+    return findings, dependencies, warnings
 
 
-def check_dependency(
-    package_name: str,
-    version: str,
-    ecosystem: str,
-    manifest_path: str,
-) -> list[Finding]:
-    """Check a single dependency for known vulnerabilities."""
-    findings: list[Finding] = []
-    vulns = _query_osv(package_name, version, ecosystem)
-
-    for vuln in vulns:
-        vuln_id = vuln.get("id", "UNKNOWN")
-        summary = vuln.get("summary", f"Vulnerability in {package_name}")
-        details = vuln.get("details", summary)
-
-        # Extract severity
-        severity = Severity.MEDIUM
-        cvss_score: Optional[float] = None
-        for sev in vuln.get("severity", []):
-            if sev.get("type") == "CVSS_V3":
-                score_str = sev.get("score", "")
-                try:
-                    cvss_score = float(score_str.split("/")[0]) if "/" in str(score_str) else float(score_str)
-                except (ValueError, TypeError):
-                    pass
-
-        # Determine severity from CVSS score
-        if cvss_score is not None:
-            if cvss_score >= 9.0:
-                severity = Severity.CRITICAL
-            elif cvss_score >= 7.0:
-                severity = Severity.HIGH
-            elif cvss_score >= 4.0:
-                severity = Severity.MEDIUM
-            else:
-                severity = Severity.LOW
-
-        # Extract fixed version
-        fixed_version: Optional[str] = None
-        for affected in vuln.get("affected", []):
-            for rng in affected.get("ranges", []):
-                for event in rng.get("events", []):
-                    if "fixed" in event:
-                        fixed_version = event["fixed"]
-
-        # Extract aliases (CVE IDs)
-        aliases = vuln.get("aliases", [])
-        cve_id = next((a for a in aliases if a.startswith("CVE-")), None)
-
-        # Extract CWE
-        cwe_ids = vuln.get("database_specific", {}).get("cwe_ids", [])
-        cwe_id = cwe_ids[0] if cwe_ids else None
-
-        references_list = [ref.get("url", "") for ref in vuln.get("references", []) if ref.get("url")]
-
-        findings.append(Finding(
-            title=f"{vuln_id}: {summary[:120]}",
-            description=details[:1000],
-            severity=severity,
-            vulnerability_type=VulnerabilityType.SCA,
-            cwe_id=cwe_id,
-            cvss_score=cvss_score,
-            file_path=manifest_path,
-            rule_id=f"zerra/sca/{vuln_id.lower()}",
-            confidence=0.95,
-            package_name=package_name,
-            package_version=version,
-            fixed_version=fixed_version,
-            cve_id=cve_id,
-            references=references_list[:5],
-        ))
-
-    return findings
-
-
-def scan_manifests(
-    repo_path: str | Path,
-    excluded_dirs: list[str] | None = None,
-) -> list[Finding]:
-    """Scan all dependency manifests in a repo for known vulnerabilities."""
-    root = Path(repo_path)
-    if excluded_dirs is None:
-        excluded_dirs = ["node_modules", ".git", "__pycache__", "vendor",
-                         "dist", "build", ".next", "venv", ".venv"]
-    exclude_set = set(excluded_dirs)
-    all_findings: list[Finding] = []
-
-    import os
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in exclude_set]
-        for fname in filenames:
-            if fname in MANIFEST_PARSERS:
-                fpath = Path(dirpath) / fname
-                rel_path = str(fpath.relative_to(root)).replace("\\", "/")
-                parser = MANIFEST_PARSERS[fname]
-                deps = parser(fpath)
-
-                for dep in deps:
-                    if dep["version"] in ("latest", "*", ""):
-                        continue
-                    dep_findings = check_dependency(
-                        dep["name"], dep["version"], dep["ecosystem"], rel_path
-                    )
-                    all_findings.extend(dep_findings)
-
-    return all_findings
+def scan_manifests(repo_path: str | Path, excluded_dirs: list[str] | None = None) -> list[Finding]:
+    """Scan every manifest in a folder for known vulnerabilities."""
+    return scan_dependencies(collect_files(repo_path, excluded_dirs))[0]

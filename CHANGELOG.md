@@ -5,6 +5,28 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.3.0] - Unreleased
+
+### Added
+- A live demo on the website that runs the real scanner on pasted code or a public GitHub repository.
+- `zerra-agent scan`, which needs only Python, with table, JSON, SARIF and CycloneDX output and `--fail-on` for builds.
+- Pull request reviews through a webhook, with a comment and a commit status. The webhook tests build on work by @kirbx01.
+- Dismissing and restoring findings, `.zerraignore`, and rules for command injection, path traversal and other common problems.
+- Notifications by Discord, Microsoft Teams and email.
+
+### Changed
+- The website and dashboard are new, and show only real data.
+- The API pentest sends real requests and gives a request that proves each result. Earlier versions reported some results without testing.
+- There is one backend, written in Python. It replaces the Go gateway and the TypeScript backend, so Postgres, Redis and nginx are no longer needed.
+- Ports are open to your own machine only.
+
+### Fixed
+- Installing with Docker Compose, the installers, and the CI and release workflows.
+- The license is Apache 2.0 everywhere. The README named a different one.
+
+### Removed
+- The waiting list on the website.
+
 ## [0.2.0] — 2026-10-03
 
 ### Added
@@ -27,7 +49,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **Encrypted credential vault** (`/v1/vault/*`) — OS keychain + AES-256-GCM fallback
 - **Policy engine** (`/v1/policy/*`) — evaluates `zerra.yml` against scan results
 - **Sandbox API** (`/v1/sandbox/*`) — Docker sandbox status and cleanup
-- **LLM fix generation** (`/v1/findings/{id}/llm-fix`) — Ollama → Claude → GPT priority chain
+- **LLM fix generation** (`/v1/findings/{id}/llm-fix`) — Ollama → Anthropic → OpenAI priority chain
 - **Webhook security** (`/v1/webhooks/github/secure`) — HMAC-SHA256 verified webhooks
 - **LLM backend status** (`/v1/llm/backends`) — reports available AI providers
 - **GitHub Release workflow** — multi-arch Docker images (amd64 + arm64) + npm publish on git tag
@@ -62,5 +84,6 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **SARIF export** — OASIS SARIF 2.1.0 compatible output
 - **Docker Compose stack** — Postgres 16, Go gateway, Python inference, Next.js dashboard, Nginx
 
+[0.3.0]: https://github.com/sjsreehari/zerra/compare/main
 [0.2.0]: https://github.com/sjsreehari/zerra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sjsreehari/zerra/releases/tag/v0.1.0
