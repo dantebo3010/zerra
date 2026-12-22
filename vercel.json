@@ -1,15 +1,25 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs",
-  "buildCommand": "cd frontend && npm install && npm run build",
-  "outputDirectory": "frontend/.next",
-  "installCommand": "cd frontend && npm install",
-  "devCommand": "cd frontend && npm run dev",
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/$1"
+  "services": {
+    "website": {
+      "root": "frontend",
+      "framework": "nextjs"
+    },
+    "agent": {
+      "root": ".",
+      "framework": "fastapi",
+      "entrypoint": "agent.hosted:app",
+      "functions": {
+        "agent/hosted.py": {
+          "maxDuration": 60,
+          "excludeFiles": "{frontend,cli,docs,.github}/**"
+        }
+      }
     }
+  },
+  "rewrites": [
+    { "source": "/api/agent/(.*)", "destination": { "service": "agent" } },
+    { "source": "/(.*)", "destination": { "service": "website" } }
   ],
   "headers": [
     {
@@ -17,7 +27,6 @@
       "headers": [
         { "key": "X-Frame-Options", "value": "SAMEORIGIN" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-XSS-Protection", "value": "1; mode=block" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
         { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" }
       ]
