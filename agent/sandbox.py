@@ -36,9 +36,7 @@ class TestStatus(str, Enum):
 
 @dataclass(frozen=True)
 class TestOutcome:
-    """What running the tests showed. ``detail`` explains the status."""
-
-    __test__ = False
+    __test__ = False  # not a pytest class
 
     status: TestStatus
     detail: str
@@ -46,49 +44,103 @@ class TestOutcome:
 
 @dataclass(frozen=True)
 class TestPlan:
-    """How to install and test one kind of project."""
-
-    __test__ = False
+    __test__ = False  # not a pytest class
 
     image: str
     install: list[str] | None
     test: list[str]
-
-
-def docker_available() -> bool:
-    """Whether a Docker daemon answers."""
-    try:
-        return subprocess.run(["docker", "info"], capture_output=True, timeout=10, check=False).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
-def local_tests_allowed() -> bool:
-    """Whether tests may run on this machine without a container."""
-    return os.environ.get("ZERRA_RUN_TESTS_LOCALLY", "").lower() in ("1", "true", "yes")
+    # Tool caches must live in the disposable folder: the install and test phases are
+    # separate containers, so anything under the container's home directory is lost.
+    # Values are paths relative to that folder.
+    env: tuple[tuple[str, str], ...] = ()
 
 
 def plan_tests(folder: Path) -> TestPlan | None:
-    """Work out how to test a project, or None when it has no known tests."""
+    """How to run this project's tests, or None if we don't know."""
     if (folder / "package.json").is_file():
         try:
-            scripts = json.loads((folder / "package.json").read_text(encoding="utf-8")).get("scripts") or {}
-        except (ValueError, AttributeError):
-            scripts = {}
-        if "test" in scripts and "no test specified" not in scripts["test"]:
-            install = ["npm", "ci" if (folder / "package-lock.json").is_file() else "install", "--ignore-scripts"]
-            return TestPlan("node:22-slim", install, ["npm", "test"])
-    has_python_tests = next(folder.rglob("test_*.py"), None) or next(folder.rglob("*_test.py"), None)
-    if has_python_tests:
-        install = ["python", "-m", "pip", "install", "--quiet", "--target", _DEPS, "pytest"]
-        if (folder / "requirements.txt").is_file():
-            install += ["-r", "requirements.txt"]
-        elif (folder / "pyproject.toml").is_file():
-            install.append(".")
-        return TestPlan("python:3.13-slim", install, ["python", "-m", "pytest", "-q", "--tb=short"])
+            package = json.loads((folder / "package.json").read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            package = {}
+        if not isinstance(package, dict):
+            package = {}
+        scripts = package.get("scripts")
+        test_script = scripts.get("test") if isinstance(scripts, dict) else None
+        if isinstance(test_script, str) and "no test specified" not in test_script:
+            return _node_plan(folder, package)
+    if any((folder / name).is_file() for name in ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")) or next(
+        folder.rglob("test_*.py"), None
+    ):
+        return TestPlan(
+            image=f"python:{sys.version_info.major}.{sys.version_info.minor}-slim",
+            install=["pip", "install", "--target", _DEPS, "pytest"] if (folder / "pyproject.toml").is_file() else None,
+            test=["python", "-m", "pytest", "-q"],
+            env=(("PYTHONPATH", _DEPS),),
+        )
     if (folder / "go.mod").is_file():
-        return TestPlan("golang:1", ["go", "mod", "vendor"], ["go", "test", "./..."])
+        return TestPlan("golang:1", ["go", "mod", "download"], ["go", "test", "./..."])
+    if (folder / "Cargo.toml").is_file():
+        fetch = ["cargo", "fetch"] + (["--locked"] if (folder / "Cargo.lock").is_file() else [])
+        return TestPlan("rust:1-slim", fetch, ["cargo", "test", "--offline"], (("CARGO_HOME", f"{_DEPS}/cargo"),))
+    if (folder / "pom.xml").is_file():
+        maven = "./mvnw" if (folder / "mvnw").is_file() else "mvn"
+        repo = f"-Dmaven.repo.local={_DEPS}/m2"
+        return TestPlan(
+            "maven:3-eclipse-temurin-21",
+            [maven, "-q", repo, "dependency:go-offline"],
+            [maven, "-o", repo, "test"],
+        )
+    if (folder / "build.gradle").is_file() or (folder / "build.gradle.kts").is_file():
+        gradle = "./gradlew" if (folder / "gradlew").is_file() else "gradle"
+        return TestPlan(
+            "gradle:8-jdk21",
+            [gradle, "testClasses"],
+            [gradle, "--offline", "test"],
+            (("GRADLE_USER_HOME", f"{_DEPS}/gradle"),),
+        )
     return None
+
+
+def _node_plan(folder: Path, package: dict) -> TestPlan:
+    manager = str(package.get("packageManager", "")).split("@")[0]
+    if manager not in ("npm", "pnpm", "yarn"):
+        if (folder / "pnpm-lock.yaml").is_file():
+            manager = "pnpm"
+        elif (folder / "yarn.lock").is_file():
+            manager = "yarn"
+        else:
+            manager = "npm"
+    if manager == "npm":
+        install = ["npm", "ci", "--ignore-scripts"] if (folder / "package-lock.json").is_file() else ["npm", "install", "--ignore-scripts"]
+        return TestPlan("node:22-slim", install, ["npm", "test"])
+    # Corepack ships with Node and honours the packageManager field; its cache goes in
+    # the disposable folder so the offline test phase can still find the manager.
+    env = (("COREPACK_HOME", f"{_DEPS}/corepack"),)
+    if manager == "pnpm":
+        install = ["corepack", "pnpm", "install", "--ignore-scripts"]
+        if (folder / "pnpm-lock.yaml").is_file():
+            install.append("--frozen-lockfile")
+        return TestPlan("node:22-slim", install, ["corepack", "pnpm", "test"], env)
+    if (folder / ".yarnrc.yml").is_file():  # Yarn Berry
+        install = ["corepack", "yarn", "install", "--immutable", "--mode=skip-build"]
+    else:  # Yarn Classic
+        install = ["corepack", "yarn", "install", "--frozen-lockfile", "--ignore-scripts"]
+    return TestPlan("node:22-slim", install, ["corepack", "yarn", "test"], env)
+
+
+def docker_available() -> bool:
+    try:
+        result = subprocess.run(
+            ["docker", "info"], capture_output=True, timeout=15, check=False,
+            env={name: os.environ[name] for name in _SAFE_ENVIRONMENT if name in os.environ},
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def local_tests_allowed() -> bool:
+    return os.environ.get("ZERRA_RUN_TESTS_LOCALLY") == "1"
 
 
 def _docker_command(plan: TestPlan, folder: Path, command: list[str], *, network: bool) -> list[str]:
@@ -98,17 +150,20 @@ def _docker_command(plan: TestPlan, folder: Path, command: list[str], *, network
         "--network", "bridge" if network else "none",
         "--memory", "1g", "--cpus", "2", "--pids-limit", "512",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        *user, "--env", "HOME=/tmp", "--env", f"PYTHONPATH=/workspace/{_DEPS}", "--env", "CI=true",
+        *user, "--env", "HOME=/tmp",
+        *(arg for name, value in plan.env for arg in ("--env", f"{name}=/workspace/{value}")),
+        "--env", "CI=true",
         "--volume", f"{folder.resolve()}:/workspace", "--workdir", "/workspace",
         plan.image, *command,
     ]
 
 
-def _execute(command: list[str], folder: Path) -> TestOutcome:
+def _execute(command: list[str], folder: Path, extra_env: dict[str, str] | None = None) -> TestOutcome:
     try:
         result = subprocess.run(
             command, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=TIMEOUT_SECONDS, check=False, env={**{name: os.environ[name] for name in _SAFE_ENVIRONMENT if name in os.environ}, "CI": "true"},
+            timeout=TIMEOUT_SECONDS, check=False,
+            env={**{name: os.environ[name] for name in _SAFE_ENVIRONMENT if name in os.environ}, "CI": "true", **(extra_env or {})},
         )
     except FileNotFoundError:
         return TestOutcome(TestStatus.NOT_RUN, f"{command[0]} is not installed")
@@ -125,7 +180,6 @@ def run_tests(folder: Path) -> TestOutcome:
     plan = plan_tests(folder)
     if plan is None:
         return TestOutcome(TestStatus.NOT_RUN, "No tests were found")
-
     if docker_available():
         if plan.install:
             installed = _execute(_docker_command(plan, folder, plan.install, network=True), folder)
@@ -135,12 +189,16 @@ def run_tests(folder: Path) -> TestOutcome:
     elif not local_tests_allowed():
         return TestOutcome(TestStatus.NOT_RUN, "Docker is not available to run them safely")
     else:
-        if plan.test[0] == "npm" and not (folder / "node_modules").is_dir():
+        if plan.image.startswith("node:") and not (folder / "node_modules").is_dir():
             return TestOutcome(TestStatus.NOT_RUN, "Dependencies are not installed")
         command = [sys.executable, *plan.test[1:]] if plan.test[0] == "python" else plan.test
-        if os.name == "nt" and command[0] == "npm":
-            command = ["npm.cmd", *command[1:]]
-        outcome = _execute(command, folder)
+        if os.name == "nt":
+            windows = {
+                "npm": "npm.cmd", "corepack": "corepack.cmd", "mvn": "mvn.cmd",
+                "./mvnw": "mvnw.cmd", "gradle": "gradle.bat", "./gradlew": "gradlew.bat",
+            }
+            command = [windows.get(command[0], command[0]), *command[1:]]
+        outcome = _execute(command, folder, dict(plan.env))
     if outcome.status == TestStatus.FAILED and "no tests ran" in outcome.detail:
         return TestOutcome(TestStatus.NOT_RUN, "No tests were found")
     return outcome
