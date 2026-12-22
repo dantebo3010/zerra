@@ -50,7 +50,7 @@ Then open <http://localhost:3000/dashboard>. To stop it and keep your data, run 
 
 ### Command line for the dashboard
 
-The `zerra` command sends scans to the running dashboard and manages stored credentials. You need Node.js 22 or later.
+The `zerra` command starts and stops the dashboard, manages stored credentials, and scans a folder without installing Python. You need Node.js 22 or later.
 
 ```sh
 cd cli
@@ -79,7 +79,7 @@ To review pull requests, add a webhook to your repository for pull request event
 
 ### Rules for passing a scan
 
-[zerra.yml](zerra.yml) sets the lowest grade and the number of problems you accept. It can also block a class of problem or accept a known one until a date.
+[zerra.yml](zerra.yml) sets the lowest grade and the number of problems you accept. It can also block a class of problem or accept a known one until a date. Zerra reads it from the folder it runs in, and uses it for the commit status on pull requests and for **Check policy** on the dashboard. A mistake in the file fails the check and says what is wrong.
 
 ### Files to skip
 
