@@ -25,6 +25,7 @@ jobs:
             docs
             refactor
             test
+            build
             chore
             ci
           requireScope: false

@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: >
-        Before submitting, check the [Roadmap](https://github.com/sjsreehari/zerra#roadmap) and
+        Before submitting, search the
         [existing issues](https://github.com/sjsreehari/zerra/issues?q=is%3Aissue+sort%3Acreated-desc)
         to avoid duplicates.
 
@@ -17,16 +17,15 @@ body:
       label: Component
       description: Which part of Zerra would this feature affect?
       options:
-        - Webhook ingestion (NestJS)
-        - Scanner worker (Go / Semgrep / Syft / OSV)
-        - Secret scanner
-        - Fix engine
-        - AI agent (Python / LangGraph)
-        - CLI (zerra init)
-        - Dashboard (Next.js)
-        - Docker / Compose stack
-        - CI / GitHub Actions
-        - New component / other
+        - Scanner
+        - Fixes and pull requests
+        - GitHub webhook
+        - Runtime protection
+        - API pentest
+        - Dashboard or website
+        - Command line
+        - Docker or installer
+        - Other
     validations:
       required: true
 
@@ -71,7 +70,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I checked the roadmap and existing issues — this is not already tracked.
+        - label: I checked the existing issues, and this is not already tracked.
           required: true
         - label: I described the problem, not just the solution.
           required: true
