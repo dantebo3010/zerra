@@ -1,6 +1,7 @@
 """Comprehensive test suite for Zerra v2 Scanner, Integrations, Notifications, and Database."""
 
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 import pytest
@@ -97,6 +98,35 @@ def test_database_persistence_and_stats(tmp_path):
     assert finding.title == result.findings[0].title
     assert finding.metadata["repo_url"] == str(project)
     assert db.get_finding("missing") is None
+
+
+def test_older_databases_gain_the_new_columns(tmp_path):
+    path = str(tmp_path / "old.db")
+    with sqlite3.connect(path) as old:
+        old.execute("CREATE TABLE scans (id TEXT PRIMARY KEY, repo_url TEXT, started_at TEXT)")
+    old.close()
+    for _ in range(2):
+        ZerraDatabase(path)
+    with sqlite3.connect(path) as upgraded:
+        columns = {row[1] for row in upgraded.execute("PRAGMA table_info(scans)")}
+    upgraded.close()
+    assert "pull_request" in columns
+
+
+def test_findings_can_be_filtered(tmp_path):
+    db = ZerraDatabase(str(tmp_path / "filters.db"))
+    for name in ("one", "two"):
+        project = tmp_path / name
+        project.mkdir()
+        (project / "app.py").write_text("import hashlib\nresult = eval(input())\nhashlib.md5(b'x')\n")
+        db.save_scan(RepoScanner().scan(ScanConfig(repo_url=name), project))
+    everything = db.list_findings()
+    assert {item["repo_url"] for item in everything} == {"one", "two"}
+    first = everything[0]
+    assert {item["severity"] for item in db.list_findings(severity=first["severity"].upper())} == {first["severity"]}
+    assert {item["repo_url"] for item in db.list_findings(repo_url="two")} == {"two"}
+    assert {item["scan_id"] for item in db.list_findings(scan_id=first["scan_id"])} == {first["scan_id"]}
+    assert db.list_findings(scan_id="none") == [] and len(db.list_findings(limit=1)) == 1
 
 
 def test_notification_dispatcher():

@@ -31,6 +31,27 @@ _LATEST_SCANS = """
     ) WHERE position = 1
 """
 
+_LIST_FINDINGS = f"""
+    SELECT * FROM findings
+    WHERE (scan_id = :scan_id OR (:scan_id IS NULL AND scan_id IN ({_LATEST_SCANS})))
+        AND (:severity IS NULL OR severity = :severity) AND (:repo_url IS NULL OR repo_url = :repo_url)
+    ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+        WHEN 'low' THEN 3 ELSE 4 END, file_path, line_start LIMIT :limit
+"""
+
+# Columns added after the first release, so that older databases keep working.
+_ADDED_COLUMNS = (
+    ("scans", "pull_request", "ALTER TABLE scans ADD COLUMN pull_request INTEGER"),
+    ("findings", "fingerprint", "ALTER TABLE findings ADD COLUMN fingerprint TEXT"),
+    ("findings", "metadata_json", "ALTER TABLE findings ADD COLUMN metadata_json TEXT"),
+    ("findings", "confidence", "ALTER TABLE findings ADD COLUMN confidence REAL"),
+    ("findings", "references_json", "ALTER TABLE findings ADD COLUMN references_json TEXT"),
+    ("findings", "package_name", "ALTER TABLE findings ADD COLUMN package_name TEXT"),
+    ("findings", "package_version", "ALTER TABLE findings ADD COLUMN package_version TEXT"),
+    ("findings", "fixed_version", "ALTER TABLE findings ADD COLUMN fixed_version TEXT"),
+    ("findings", "cve_id", "ALTER TABLE findings ADD COLUMN cve_id TEXT"),
+)
+
 
 class ZerraDatabase:
     """Thread-safe SQLite database manager for Zerra."""
@@ -149,18 +170,9 @@ class ZerraDatabase:
                 CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
                 CREATE INDEX IF NOT EXISTS idx_findings_repo_url ON findings(repo_url);
             """)
-            self._add_missing_columns(conn, "scans", {"pull_request": "INTEGER"})
-            self._add_missing_columns(conn, "findings", {
-                "fingerprint": "TEXT", "metadata_json": "TEXT", "confidence": "REAL", "references_json": "TEXT",
-                "package_name": "TEXT", "package_version": "TEXT", "fixed_version": "TEXT", "cve_id": "TEXT",
-            })
-
-    @staticmethod
-    def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
-        present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
-        for name, kind in columns.items():
-            if name not in present:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            for table, column, statement in _ADDED_COLUMNS:
+                if not conn.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", (table, column)).fetchone():
+                    conn.execute(statement)
 
     # ──────────────────────────────────────────────────────────
     # Repositories
@@ -325,24 +337,11 @@ class ZerraDatabase:
         Without ``scan_id`` this covers the latest scan of each repository, so
         scanning twice does not list the same problem twice.
         """
-        conditions, params = ["1 = 1"], []
-        if scan_id:
-            conditions.append("scan_id = ?")
-            params.append(scan_id)
-        else:
-            conditions.append(f"scan_id IN ({_LATEST_SCANS})")
-        if severity:
-            conditions.append("severity = ?")
-            params.append(severity.lower())
-        if repo_url:
-            conditions.append("repo_url = ?")
-            params.append(repo_url)
         with self._get_conn() as conn:
-            rows = conn.execute(f"""
-                SELECT * FROM findings WHERE {' AND '.join(conditions)}
-                ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-                    WHEN 'low' THEN 3 ELSE 4 END, file_path, line_start LIMIT ?
-            """, (*params, limit)).fetchall()
+            rows = conn.execute(_LIST_FINDINGS, {
+                "scan_id": scan_id or None, "severity": severity.lower() if severity else None,
+                "repo_url": repo_url or None, "limit": limit,
+            }).fetchall()
         results = []
         for row in rows:
             item = dict(row)
