@@ -1,1 +1,0 @@
-{"name":"@zerra/worker","version":"0.1.0","private":true,"type":"module","scripts":{"build":"tsc -p tsconfig.json","test":"vitest run","start":"tsx src/main.ts"},"dependencies":{"@prisma/client":"^7.10.0","@zerra/fix-engine":"*","@zerra/scanner":"*","@zerra/schema":"*","bullmq":"^5.34.10","ioredis":"^5.4.2"},"devDependencies":{"typescript":"^7.0.2","vitest":"^5.0.3"}}
