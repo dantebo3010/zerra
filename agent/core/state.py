@@ -1,8 +1,8 @@
 """Process-wide runtime state shared by the API routers.
 
-Risk cards, investigations, policies and revoked identities are also written to
-SQLite and loaded again by ``restore_state``. Traffic history, trust scores and
-running pentest jobs live in memory only.
+Risk cards, investigations, policies, revoked identities and pentest results are
+also written to SQLite and loaded again by ``restore_state``. Traffic history and
+trust scores live in memory only.
 """
 
 from __future__ import annotations
@@ -47,10 +47,10 @@ def get_notifier() -> NotificationDispatcher:
     return _notifier
 
 
-def remember(kind: str, record_id: str, value: BaseModel | dict) -> None:
+def remember(kind: str, record_id: str, value: BaseModel | dict, keep: int = MAX_RISK_CARDS) -> None:
     """Keep a record across restarts."""
     data = value.model_dump(mode="json") if isinstance(value, BaseModel) else value
-    get_db().save_record(kind, record_id, data, keep=MAX_RISK_CARDS)
+    get_db().save_record(kind, record_id, data, keep=keep)
 
 
 def restore_state() -> None:
@@ -61,6 +61,9 @@ def restore_state() -> None:
         investigations[item["id"]] = Investigation.model_validate(item["result"])
     for item in database.load_records("recommendation"):
         recommendations[item["id"]] = PolicyRecommendation.model_validate(item)
+    for item in database.load_records("pentest"):
+        # A test that is still running here is newer than its saved copy.
+        pentest_jobs.setdefault(item["id"], PentestJob.from_dict(item))
     for item in database.load_records("policy"):
         if item.get("deleted"):
             engine.policy_engine.remove_policy(item["id"])
