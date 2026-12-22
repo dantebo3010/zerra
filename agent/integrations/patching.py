@@ -37,8 +37,14 @@ def apply_fix_to_text(content: str, fix: FixSuggestion) -> str:
     """Return ``content`` with the fix applied.
 
     The original snippet must occur exactly once. Anything else is refused, so
-    a fix can never land on the wrong occurrence.
+    a fix can never land on the wrong occurrence. Fixes are written with LF line
+    endings, and a file that uses CRLF keeps them.
     """
+    if "\r\n" in content:
+        unix = content.replace("\r\n", "\n")
+        if unix.replace("\n", "\r\n") != content:
+            raise PatchError(f"{fix.file_path} mixes line endings")
+        return apply_fix_to_text(unix, fix).replace("\n", "\r\n")
     if not fix.auto_applicable:
         raise PatchError("This fix needs manual review and cannot be applied automatically")
     if not fix.original_code:
