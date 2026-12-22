@@ -302,9 +302,8 @@ class GitHubClient:
         self,
         owner: str,
         repo: str,
-        finding_id: str,
+        branch_name: str,
         file_path: str,
-        original_content: str,
         fixed_content: str,
         title: str,
         body: str,
@@ -321,9 +320,6 @@ class GitHubClient:
         base_sha = self.get_latest_commit_sha(owner, repo, base_branch)
 
         # 2. Create fix branch
-        branch_name = f"zerra/fix-{finding_id}"
-        if self.branch_exists(owner, repo, branch_name):
-            branch_name = f"zerra/fix-{finding_id}-{base_sha[:7]}"
         self.create_branch(owner, repo, branch_name, base_sha)
 
         # 3. Get current file SHA
@@ -332,7 +328,7 @@ class GitHubClient:
         # 4. Commit the fix
         self.create_or_update_file(
             owner, repo, file_path, fixed_content,
-            message=f"fix: {title}\n\nAutomated security fix by Zerra\nFinding: {finding_id}",
+            message=f"{title}\n\nAutomated security fix by Zerra",
             branch=branch_name,
             sha=file_sha,
         )

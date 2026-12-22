@@ -294,3 +294,65 @@ def test_project_tests_never_see_credentials(tmp_path, monkeypatch):
     assert sandbox.run_tests(tmp_path).status == TestStatus.FAILED
     (tmp_path / "test_env.py").unlink()
     assert sandbox.run_tests(tmp_path).detail == "No tests were found"
+
+
+def test_one_finding_opens_one_pull_request_across_scans(tmp_path, monkeypatch):
+    from agent.db.database import get_db
+    from agent.routers import remediation
+
+    (tmp_path / "app.py").write_text("import hashlib\nx = hashlib.md5(b'a').hexdigest()\n")
+
+    class Remote(FakeGitHub):
+        def get_default_branch(self, *_args):
+            return "main"
+
+        def get_file_content(self, *_args):
+            return (tmp_path / "app.py").read_text(), "sha"
+
+        def create_fix_pr(self, _owner, _repo, branch, _path, content, *_args, **_options):
+            assert "sha256" in content
+            return self.create_pull_request("o", "r", head_branch=branch)
+
+    fake = Remote()
+    monkeypatch.setattr(remediation, "GitHubClient", lambda _token: fake)
+    client = TestClient(app)
+
+    def open_pull_request(repo_url):
+        result = scan(tmp_path)
+        result.repo_url = repo_url
+        get_db().save_scan(result)
+        finding = next(item for item in result.findings if "md5" in item.code_snippet)
+        return client.post(f"/v1/findings/{finding.id}/create-pr", json={"github_token": "t"})
+
+    assert open_pull_request("https://github.com/o/r").json()["status"] == "created"
+    again = open_pull_request("https://github.com/o/r")
+    assert again.status_code == 409 and "already proposed" in again.json()["detail"]
+    assert len(fake.pulls) == 1
+    assert open_pull_request(str(tmp_path)).status_code == 422
+
+
+def test_apply_fix_says_why_it_opened_nothing(engine, repository, monkeypatch):
+    built, fake = engine
+    from agent.routers import remediation
+
+    monkeypatch.setattr(remediation, "PREngine", lambda **_options: built)
+    monkeypatch.setattr(built, "_run_tests", False)
+    client = TestClient(app)
+    finding = next(item for item in scan(repository[0]).findings if item.fix_suggestion.auto_applicable)
+    body = {"repo_path": str(repository[0]), "github_repo_url": "https://github.com/o/r", "github_token": "t"}
+    assert client.post(f"/v1/apply-fix/{finding.id}", json=body).json()["success"] is True
+    again = client.post(f"/v1/apply-fix/{finding.id}", json=body)
+    assert again.status_code == 409 and "Already proposed" in again.json()["detail"]
+    body["github_repo_url"] = "https://example.com/o/r"
+    assert client.post(f"/v1/apply-fix/{finding.id}", json=body).status_code == 400
+
+
+def test_analyzing_a_repository_that_cannot_be_fetched(monkeypatch):
+    from agent.core.state import scanner
+
+    def checkout(_config):
+        raise RuntimeError("Could not fetch HEAD from the repository")
+
+    monkeypatch.setattr(scanner, "checkout", checkout)
+    response = TestClient(app).post("/v1/analyze", json={"target": "https://github.com/o/missing"})
+    assert response.status_code == 502 and "Could not fetch" in response.json()["detail"]

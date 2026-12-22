@@ -89,7 +89,7 @@ def create_pr_for_finding(finding_id: str, body: CreatePRRequest | None = None):
         raise HTTPException(status_code=422, detail="Zerra has no automatic fix for this finding")
 
     title = f"fix(security): resolve {finding.title}"
-    preview = {"patch": _fix_payload(fix), "title": title, "branch": f"zerra/fix-{finding.id[:8]}"}
+    preview = {"patch": _fix_payload(fix), "title": title, "branch": f"zerra/fix-{finding.fingerprint}"}
     if not fix.auto_applicable:
         return {
             **preview,
@@ -106,12 +106,17 @@ def create_pr_for_finding(finding_id: str, body: CreatePRRequest | None = None):
 
     try:
         owner, repo = _parse_owner_repo(repo_url)
+    except ValueError as error:
+        raise HTTPException(422, "This was a scan of a folder. Scan the GitHub repository to open a pull request.") from error
+    try:
         client = GitHubClient(token)
+        if client.branch_exists(owner, repo, preview["branch"]):
+            raise HTTPException(409, f"A fix is already proposed on the branch {preview['branch']}.")
         base = (body.base_branch if body else None) or client.get_default_branch(owner, repo)
         content, _ = client.get_file_content(owner, repo, fix.file_path, base)
         finding.fix_suggestion = fix
         pull = client.create_fix_pr(
-            owner, repo, finding.id[:8], fix.file_path, content, apply_fix_to_text(content, fix),
+            owner, repo, preview["branch"], fix.file_path, apply_fix_to_text(content, fix),
             title, generate_pr_body([finding]), base_branch=base,
         )
     except PatchError as error:
@@ -135,9 +140,13 @@ async def apply_fix_and_pr(finding_id: str, body: ApplyFixRequest):
     if not token:
         raise HTTPException(status_code=400, detail="A GitHub token is required")
 
+    try:
+        repository = "/".join(_parse_owner_repo(body.github_repo_url))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     pr_engine = PREngine(
         github_token=token,
-        repo_url=validate_target(body.github_repo_url),
+        repo_url=f"https://github.com/{repository}",
         repo_path=folder,
         base_branch=body.branch,
         max_prs=1,
@@ -148,9 +157,14 @@ async def apply_fix_and_pr(finding_id: str, body: ApplyFixRequest):
         repo_url=str(folder), branch=body.branch, mode=ScanMode.STANDARD,
         status=ScanStatus.COMPLETED, started_at=datetime.now(timezone.utc), findings=[finding],
     )
-    report = await asyncio.to_thread(pr_engine.process, scan)
+    try:
+        report = await asyncio.to_thread(pr_engine.process, scan)
+    except RuntimeError as error:
+        logger.exception("Could not open a pull request for finding %s", finding_id)
+        raise HTTPException(status_code=502, detail="GitHub could not be reached or did not accept the token") from error
     if not report.prs_opened:
-        raise HTTPException(status_code=409, detail="The fix did not apply cleanly or its tests failed")
+        reason = report.skipped[0]["reason"] if report.skipped else "This finding is dismissed"
+        raise HTTPException(status_code=409, detail=reason)
     pull = report.prs_opened[0]
     return {
         "success": True, "pr_url": pull.pr_url, "pr_number": pull.pr_number,
@@ -200,7 +214,10 @@ async def analyze_full(req: AnalyzeRequest):
     config = OrchestrationConfig(
         **req.model_dump(exclude={"target", "github_repo_url"}), target=target, github_repo_url=repo_url,
     )
-    report = await asyncio.to_thread(AnalysisOrchestrator().run, config)
+    try:
+        report = await asyncio.to_thread(AnalysisOrchestrator().run, config)
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
     return report.to_dict()
 
 
