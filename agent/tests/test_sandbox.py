@@ -95,3 +95,15 @@ def test_local_pnpm_without_node_modules_is_not_run(tmp_path, monkeypatch):
     outcome = run_tests(tmp_path)
     assert outcome.status is TestStatus.NOT_RUN
     assert outcome.detail == "Dependencies are not installed"
+
+def test_python_and_go_plans_unchanged(tmp_path):
+    _write(tmp_path, "test_example.py")
+    _write(tmp_path, "requirements.txt")
+    plan = plan_tests(tmp_path)
+    assert plan.install[-2:] == ["-r", "requirements.txt"]
+    assert plan.env == (("PYTHONPATH", ".zerra-deps"),)
+    (tmp_path / "test_example.py").unlink()
+    _write(tmp_path, "go.mod")
+    plan = plan_tests(tmp_path)
+    assert plan.install == ["go", "mod", "vendor"]
+    assert plan.test == ["go", "test", "-mod=vendor", "./..."]
