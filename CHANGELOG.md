@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Pull request reviews through a webhook, with a comment and a commit status. The webhook tests build on work by @kirbx01.
 - Dismissing and restoring findings, `.zerraignore`, and rules for command injection, path traversal and other common problems.
 - Notifications by Discord, Microsoft Teams and email.
+- The average time problems stay open, on the dashboard.
 
 ### Changed
 - The website and dashboard are new, and show only real data.
