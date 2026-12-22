@@ -1,7 +1,7 @@
 """SQLite persistence layer for Zerra v2.
 
 Provides durable storage for repositories, scan executions, security findings,
-and integration events with automatic migrations and seed data.
+and integration events with automatic migrations.
 """
 
 from __future__ import annotations
@@ -10,10 +10,13 @@ import json
 import logging
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from uuid import uuid4
+
+from agent.scanner.models import Finding
 
 logger = logging.getLogger("zerra.db")
 
@@ -27,13 +30,19 @@ class ZerraDatabase:
         self.db_path = db_path
         self._init_schema()
 
-    def _get_conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _get_conn(self) -> Iterator[sqlite3.Connection]:
+        """Open a connection, commit on success, and always close it."""
         conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         """Create tables and indices if not already present."""
@@ -184,6 +193,9 @@ class ZerraDatabase:
         """Save a ScanResult or scan dict and its findings into SQLite."""
         if hasattr(scan_result, "model_dump"):
             data = scan_result.model_dump(mode="json")
+            # These are computed properties, so model_dump() leaves them out.
+            for name in ("security_score", "critical_count", "high_count", "medium_count", "low_count"):
+                data[name] = getattr(scan_result, name)
         elif isinstance(scan_result, dict):
             data = scan_result
         else:
@@ -222,7 +234,7 @@ class ZerraDatabase:
                 data.get("medium_count", 0),
                 data.get("low_count", 0),
                 data.get("info_count", 0),
-                float(data.get("duration_seconds", 0.0)),
+                float(data.get("duration_seconds") or 0.0),
                 languages,
                 started or datetime.now(timezone.utc).isoformat(),
                 completed,
@@ -301,6 +313,18 @@ class ZerraDatabase:
     # ──────────────────────────────────────────────────────────
     # Findings
     # ──────────────────────────────────────────────────────────
+
+    def get_finding(self, finding_id: str) -> Optional[Finding]:
+        """Load one finding. ``metadata["repo_url"]`` holds its repository."""
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+        if row is None:
+            return None
+        data = {key: row[key] for key in row.keys() if key in Finding.model_fields and row[key] is not None}
+        if row["fix_data_json"]:
+            data["fix_suggestion"] = json.loads(row["fix_data_json"])
+        data["metadata"] = {"repo_url": row["repo_url"], "scan_id": row["scan_id"]}
+        return Finding.model_validate(data)
 
     def list_findings(
         self,
@@ -391,200 +415,6 @@ class ZerraDatabase:
                 ],
             }
 
-    # ──────────────────────────────────────────────────────────
-    # Demo Seed Data
-    # ──────────────────────────────────────────────────────────
-
-    def seed_demo_data_if_empty(self) -> None:
-        """Seed demo repos, scans, and findings if empty for instant out-of-the-box delight."""
-        with self._get_conn() as conn:
-            count = conn.execute("SELECT COUNT(*) FROM repositories").fetchone()[0]
-            if count > 0:
-                return
-
-        demo_repos = [
-            {
-                "id": "repo-zerra-core",
-                "url": "https://github.com/sjsreehari/zerra",
-                "branch": "main",
-                "auto_scan": 1,
-                "scan_mode": "deep",
-                "status": "active",
-                "created_at": "2026-09-10T10:00:00Z",
-            },
-            {
-                "id": "repo-payment-svc",
-                "url": "https://github.com/zerra-sec/payment-gateway-service",
-                "branch": "production",
-                "auto_scan": 1,
-                "scan_mode": "standard",
-                "status": "active",
-                "created_at": "2026-09-11T14:30:00Z",
-            },
-            {
-                "id": "repo-auth-api",
-                "url": "https://github.com/zerra-sec/auth-broker",
-                "branch": "main",
-                "auto_scan": 1,
-                "scan_mode": "standard",
-                "status": "active",
-                "created_at": "2026-09-12T09:15:00Z",
-            },
-        ]
-
-        for r in demo_repos:
-            self.save_repo(r)
-
-        # Demo scan 1 for zerra
-        scan1 = {
-            "id": "scan-demo-01",
-            "repo_url": "https://github.com/sjsreehari/zerra",
-            "branch": "main",
-            "commit_sha": "a8f9c12",
-            "mode": "deep",
-            "status": "completed",
-            "security_score": "A",
-            "critical_count": 0,
-            "high_count": 0,
-            "medium_count": 2,
-            "low_count": 1,
-            "info_count": 1,
-            "duration_seconds": 14.2,
-            "languages_detected": ["Python", "TypeScript", "Shell"],
-            "started_at": "2026-09-15T08:00:00Z",
-            "completed_at": "2026-09-15T08:00:14Z",
-            "findings": [
-                {
-                    "id": "find-demo-01",
-                    "title": "Permissive CORS Wildcard Origin with Credentials",
-                    "description": "CORS policy allows wildcard origin '*' while credentials mode is enabled, risking cross-origin token harvesting.",
-                    "severity": "medium",
-                    "vulnerability_type": "sast",
-                    "cwe_id": "CWE-942",
-                    "cvss_score": 5.4,
-                    "owasp_category": "A05:2021 Security Misconfiguration",
-                    "file_path": "agent/api.py",
-                    "line_start": 35,
-                    "line_end": 42,
-                    "code_snippet": "allow_origins=['*'], allow_credentials=True",
-                    "rule_id": "cors-permissive-origin",
-                    "status": "open",
-                    "fix_suggestion": {
-                        "file_path": "agent/api.py",
-                        "original_code": "allow_origins=['*']",
-                        "fixed_code": "allow_origins=os.environ.get('ALLOWED_ORIGINS', 'https://app.zerra.io').split(',')",
-                        "explanation": "Explicitly bind CORS origins to trusted domains via environment variables.",
-                    },
-                },
-                {
-                    "id": "find-demo-02",
-                    "title": "Outdated Dependency: urllib3 Vulnerable to Proxy Leak",
-                    "description": "CVE-2023-45803 in urllib3 < 2.0.7 allows potential HTTP request body leakage during redirects.",
-                    "severity": "medium",
-                    "vulnerability_type": "sca",
-                    "cwe_id": "CWE-200",
-                    "cvss_score": 5.3,
-                    "owasp_category": "A06:2021 Vulnerable Components",
-                    "file_path": "requirements.txt",
-                    "line_start": 18,
-                    "line_end": 18,
-                    "code_snippet": "urllib3==1.26.15",
-                    "rule_id": "sca-cve-2023-45803",
-                    "status": "open",
-                    "fix_suggestion": {
-                        "file_path": "requirements.txt",
-                        "original_code": "urllib3==1.26.15",
-                        "fixed_code": "urllib3>=2.0.7",
-                        "explanation": "Upgrade urllib3 to version 2.0.7 or higher to resolve CVE-2023-45803.",
-                    },
-                },
-                {
-                    "id": "find-demo-03",
-                    "title": "Missing Security Headers in Sub-Route",
-                    "description": "X-Content-Type-Options: nosniff header missing from raw markdown download route.",
-                    "severity": "low",
-                    "vulnerability_type": "sast",
-                    "cwe_id": "CWE-693",
-                    "cvss_score": 3.1,
-                    "owasp_category": "A05:2021 Security Misconfiguration",
-                    "file_path": "agent/api.py",
-                    "line_start": 585,
-                    "line_end": 595,
-                    "code_snippet": "return PlainTextResponse(generate_report(), media_type='text/markdown')",
-                    "rule_id": "missing-nosniff-header",
-                    "status": "open",
-                },
-            ],
-        }
-        self.save_scan(scan1)
-
-        # Demo scan 2 for payment gateway
-        scan2 = {
-            "id": "scan-demo-02",
-            "repo_url": "https://github.com/zerra-sec/payment-gateway-service",
-            "branch": "production",
-            "commit_sha": "c4d7e10",
-            "mode": "standard",
-            "status": "completed",
-            "security_score": "C",
-            "critical_count": 1,
-            "high_count": 2,
-            "medium_count": 1,
-            "low_count": 0,
-            "info_count": 0,
-            "duration_seconds": 8.7,
-            "languages_detected": ["Go", "Docker"],
-            "started_at": "2026-09-14T22:10:00Z",
-            "completed_at": "2026-09-14T22:10:09Z",
-            "findings": [
-                {
-                    "id": "find-demo-04",
-                    "title": "Plaintext Stripe Secret Key in Source",
-                    "description": "Live Stripe API secret key detected in payment configuration handler.",
-                    "severity": "critical",
-                    "vulnerability_type": "secret",
-                    "cwe_id": "CWE-798",
-                    "cvss_score": 9.8,
-                    "owasp_category": "A07:2021 Identification and Authentication Failures",
-                    "file_path": "internal/config/stripe.go",
-                    "line_start": 14,
-                    "line_end": 14,
-                    "code_snippet": 'const StripeKey = "sk_test_51NABC1234567890abcdefghijklmnopqrstuvwxyz"',
-                    "rule_id": "secret-stripe-api-key",
-                    "status": "open",
-                    "fix_suggestion": {
-                        "file_path": "internal/config/stripe.go",
-                        "original_code": 'const StripeKey = "sk_test_51NABC1234567890abcdefghijklmnopqrstuvwxyz"',
-                        "fixed_code": 'var StripeKey = os.Getenv("STRIPE_SECRET_KEY")',
-                        "explanation": "Store Stripe credentials in environment variables and rotate the compromised live key immediately.",
-                    },
-                },
-                {
-                    "id": "find-demo-05",
-                    "title": "SQL Injection via Unsanitized Statement Concatenation",
-                    "description": "User supplied transaction_id is directly concatenated into SQL query without parameterization.",
-                    "severity": "high",
-                    "vulnerability_type": "sast",
-                    "cwe_id": "CWE-89",
-                    "cvss_score": 8.5,
-                    "owasp_category": "A03:2021 Injection",
-                    "file_path": "internal/db/transactions.go",
-                    "line_start": 68,
-                    "line_end": 71,
-                    "code_snippet": 'query := "SELECT * FROM transactions WHERE tx_id = \'" + txID + "\' AND status = \'settled\'"',
-                    "rule_id": "sql-string-concatenation",
-                    "status": "open",
-                    "fix_suggestion": {
-                        "file_path": "internal/db/transactions.go",
-                        "original_code": 'query := "SELECT * FROM transactions WHERE tx_id = \'" + txID + "\' AND status = \'settled\'"',
-                        "fixed_code": 'row := db.QueryRow("SELECT * FROM transactions WHERE tx_id = $1 AND status = \'settled\'", txID)',
-                        "explanation": "Use parameterized queries ($1 placeholder) to prevent SQL injection.",
-                    },
-                },
-            ],
-        }
-        self.save_scan(scan2)
-
 
 # Global singleton instance
 _db_instance: Optional[ZerraDatabase] = None
@@ -595,5 +425,4 @@ def get_db(db_path: str = DB_PATH) -> ZerraDatabase:
     global _db_instance
     if _db_instance is None:
         _db_instance = ZerraDatabase(db_path)
-        _db_instance.seed_demo_data_if_empty()
     return _db_instance

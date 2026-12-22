@@ -60,6 +60,8 @@ class FixSuggestion(BaseModel):
     original_code: str = Field(..., description="Lines that should be replaced")
     fixed_code: str = Field(..., description="Replacement lines")
     explanation: str = Field(..., description="Human-readable explanation of the fix")
+    auto_applicable: bool = Field(True, description="False when a human must adapt the fix")
+    requires_import: Optional[str] = Field(None, description="Import the fixed code depends on")
 
 
 class Finding(BaseModel):

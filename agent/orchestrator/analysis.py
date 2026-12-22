@@ -156,8 +156,6 @@ class AnalysisOrchestrator:
         db = get_db()
         try:
             db.save_scan(scan_result)
-            for finding in scan_result.findings:
-                db.save_finding(finding, scan_result.id)
         except Exception as exc:
             logger.warning("Could not persist scan to DB: %s", exc)
 
