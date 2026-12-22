@@ -81,7 +81,7 @@ class WhatsAppChannel:
 
         if findings:
             lines.append(f"\n📋 *Top Findings:*")
-            for f in sorted(findings, key=lambda x: x.severity.value)[:5]:
+            for f in sorted(findings, key=lambda x: x.severity.rank)[:5]:
                 emoji = severity_emojis.get(f.severity.value, "❓")
                 lines.append(f"{emoji} {f.title}")
                 if f.file_path:

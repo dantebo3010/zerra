@@ -31,10 +31,12 @@ class NotificationConfig:
         whatsapp_api_token: str | None = None,
         whatsapp_phone_number: str | None = None,
         teams_webhook_url: str | None = None,
+        slack_webhook_url: str | None = None,
         min_severity_discord: Severity = Severity.LOW,
         min_severity_email: Severity = Severity.MEDIUM,
         min_severity_whatsapp: Severity = Severity.CRITICAL,
         min_severity_teams: Severity = Severity.MEDIUM,
+        min_severity_slack: Severity = Severity.HIGH,
     ) -> None:
         self.discord_webhook_url = discord_webhook_url
         self.email_smtp_host = email_smtp_host
@@ -47,6 +49,8 @@ class NotificationConfig:
         self.whatsapp_api_token = whatsapp_api_token
         self.whatsapp_phone_number = whatsapp_phone_number
         self.teams_webhook_url = teams_webhook_url
+        self.slack_webhook_url = slack_webhook_url
+        self.min_severity_slack = min_severity_slack
         self.min_severity_discord = min_severity_discord
         self.min_severity_email = min_severity_email
         self.min_severity_whatsapp = min_severity_whatsapp
@@ -63,11 +67,13 @@ class NotificationConfig:
             email_smtp_user=os.environ.get("ZERRA_SMTP_USER"),
             email_smtp_password=os.environ.get("ZERRA_SMTP_PASSWORD"),
             email_from=os.environ.get("ZERRA_EMAIL_FROM"),
-            email_to=(os.environ.get("ZERRA_EMAIL_TO") or "").split(","),
+            email_to=[a.strip() for a in os.environ.get("ZERRA_EMAIL_TO", "").split(",") if a.strip()],
             whatsapp_api_url=os.environ.get("ZERRA_WHATSAPP_API_URL"),
             whatsapp_api_token=os.environ.get("ZERRA_WHATSAPP_API_TOKEN"),
             whatsapp_phone_number=os.environ.get("ZERRA_WHATSAPP_PHONE"),
             teams_webhook_url=os.environ.get("ZERRA_TEAMS_WEBHOOK_URL"),
+            slack_webhook_url=os.environ.get("ZERRA_SLACK_WEBHOOK_URL") or os.environ.get("SLACK_WEBHOOK_URL"),
+            min_severity_slack=Severity(os.environ.get("ZERRA_SLACK_MIN_SEVERITY", "high").lower()),
         )
 
 
@@ -121,6 +127,10 @@ class NotificationDispatcher:
             from agent.notifications.channels.teams import TeamsChannel
             self._channels.append(("teams", TeamsChannel(self.config.teams_webhook_url)))
 
+        if self.config.slack_webhook_url:
+            from agent.notifications.channels.slack import SlackChannel
+            self._channels.append(("slack", SlackChannel(self.config.slack_webhook_url)))
+
         logger.info("Notification channels initialized: %s",
                      [name for name, _ in self._channels] or ["none"])
 
@@ -130,6 +140,7 @@ class NotificationDispatcher:
             "email": self.config.min_severity_email,
             "whatsapp": self.config.min_severity_whatsapp,
             "teams": self.config.min_severity_teams,
+            "slack": self.config.min_severity_slack,
         }.get(channel_name, Severity.MEDIUM)
 
     def notify_scan_complete(self, scan_result: ScanResult) -> dict[str, bool]:
@@ -144,7 +155,7 @@ class NotificationDispatcher:
 
             # Check if any findings meet the severity threshold
             relevant_findings = [
-                f for f in scan_result.findings
+                f for f in scan_result.open_findings
                 if _severity_meets_threshold(f.severity, min_sev)
             ]
 
