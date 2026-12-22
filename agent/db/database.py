@@ -439,6 +439,11 @@ class ZerraDatabase:
             )
         return added == 1
 
+    def delete_record(self, kind: str, record_id: str) -> None:
+        """Forget a document or a claimed ID."""
+        with self._get_conn() as conn:
+            conn.execute("DELETE FROM records WHERE kind = ? AND id = ?", (kind, record_id))
+
     def load_records(self, kind: str) -> list[dict[str, Any]]:
         """Load every document of a kind, oldest first."""
         with self._get_conn() as conn:

@@ -273,6 +273,11 @@ def test_webhook_queues_a_pull_request_once(monkeypatch):
             "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": delivery,
             "X-Hub-Signature-256": "sha256=" + hmac.new(b"hook", body, hashlib.sha256).hexdigest()}).json()
 
+    # GitHub sends the same ID when someone redelivers a failed event.
+    with monkeypatch.context() as broken:
+        broken.setattr(webhooks, "_changed_files", lambda *_args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            send("d-1")
     assert send("d-1")["processed"] == 1
     assert send("d-1") == {"event": "pull_request", "processed": 0, "results": [], "duplicate": True}
     config, pull = queued[0]
