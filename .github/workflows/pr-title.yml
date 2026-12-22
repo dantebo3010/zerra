@@ -2,11 +2,15 @@ name: PR Title Check
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, reopened]
+
+permissions:
+  pull-requests: read
 
 jobs:
   check-pr-title:
     name: Conventional Commit Title
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Check PR title follows Conventional Commits

@@ -1,46 +1,60 @@
 version: 2
+
+# One grouped minor/patch pull request per ecosystem each month. Major version
+# bumps need a human to read the migration notes, so they are ignored here.
+# Security updates are not affected by these limits.
 updates:
-  # Node.js / npm (monorepo root + all workspaces)
-  - package-ecosystem: "npm"
-    directory: "/"
+  - package-ecosystem: npm
+    directory: /
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
+      interval: monthly
     open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(deps)"
     groups:
-      dependencies:
-        patterns: ["*"]
-    labels:
-      - "area: infra"
-      - "chore"
+      npm-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
-  # Python (agent)
-  - package-ecosystem: "pip"
-    directory: "/agent"
+  - package-ecosystem: npm
+    directory: /frontend
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
+      interval: monthly
     open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["area: frontend"]
     groups:
-      dependencies:
-        patterns: ["*"]
-    labels:
-      - "area: agent"
-      - "chore"
+      frontend-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
-  # GitHub Actions
-  - package-ecosystem: "github-actions"
-    directory: "/"
+  - package-ecosystem: pip
+    directory: /agent
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
+      interval: monthly
     open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(deps)"
+    labels: ["area: agent"]
     groups:
-      dependencies:
+      python-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      actions:
         patterns: ["*"]
-    labels:
-      - "area: infra"
-      - "chore"
