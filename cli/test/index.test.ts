@@ -1,74 +1,92 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { isDockerDaemonRunning } from "../src/docker.js";
-import { isGitIdentityConfigured } from "../src/git.js";
+import { dockerRunning, findInstallation, readHidden, scanInvocation, type ScanOptions } from "../src/system.js";
 
-describe("CLI init", () => {
-  it("starts the stack with docker compose and checks the daemon first", () => {
-    const source = readFileSync(join(import.meta.dirname, "../src/index.ts"), "utf8");
-    expect(source).toContain("compose.yaml");
-    expect(source).toContain("isDockerDaemonRunning");
-    expect(source).toContain("error(DOCKER_NOT_RUNNING_MESSAGE)");
-    expect(source).toContain("process.exit(1)");
-    expect(source).toContain('["compose", "-f", composeFile, "up"');
+const temporary = () => mkdtempSync(join(tmpdir(), "zerra-cli-"));
+
+function install(folder: string): string {
+  mkdirSync(join(folder, "agent"), { recursive: true });
+  writeFileSync(join(folder, "agent", "api.py"), "");
+  writeFileSync(join(folder, "compose.yaml"), "");
+  return folder;
+}
+
+const options: ScanOptions = { mode: "standard", format: "table", failOn: "none", ignore: true, docker: true };
+
+describe("findInstallation", () => {
+  it("looks in parent folders, then in the home folder", () => {
+    const root = install(temporary());
+    mkdirSync(join(root, "a", "b"), { recursive: true });
+    expect(findInstallation(join(root, "a", "b"), {}, temporary())).toBe(root);
+
+    const home = temporary();
+    install(join(home, ".zerra"));
+    expect(findInstallation(temporary(), {}, home)).toBe(join(home, ".zerra"));
+  });
+
+  it("does not use another project's compose file", () => {
+    const other = temporary();
+    writeFileSync(join(other, "compose.yaml"), "");
+    expect(findInstallation(other, {}, temporary())).toBeUndefined();
+  });
+
+  it("prefers ZERRA_DIR", () => {
+    const chosen = install(temporary());
+    expect(findInstallation(install(temporary()), { ZERRA_DIR: chosen }, temporary())).toBe(chosen);
   });
 });
 
-describe("isDockerDaemonRunning", () => {
-  it("returns false when docker info exits non-zero", () => {
-    const run = () => ({ status: 1 });
-    expect(isDockerDaemonRunning(run)).toBe(false);
+describe("scanInvocation", () => {
+  it("mounts a local folder read-only", () => {
+    const { command, args } = scanInvocation("project", { ...options, format: "sarif", failOn: "high" }, "/zerra");
+    expect(command).toBe("docker");
+    expect(args).toContain(`${resolve("project")}:/scan:ro`);
+    expect(args.join(" ")).toContain("agent scan /scan --mode standard --format sarif --fail-on high");
   });
 
-  it("returns false when docker cannot be spawned", () => {
-    const run = () => ({ status: null });
-    expect(isDockerDaemonRunning(run)).toBe(false);
+  it("passes a repository URL without a mount", () => {
+    const { args } = scanInvocation("https://github.com/o/r", { ...options, branch: "dev", ignore: false }, "/zerra");
+    expect(args).not.toContain("--volume");
+    expect(args.join(" ")).toMatch(/scan https:\/\/github\.com\/o\/r .*--branch dev --no-ignore$/);
   });
 
-  it("returns false when the runner throws", () => {
-    const run = () => {
-      throw new Error("spawn docker ENOENT");
-    };
-    expect(isDockerDaemonRunning(run)).toBe(false);
-  });
-
-  it("returns true only when docker info exits 0", () => {
-    const calls: string[][] = [];
-    const run = (command: string, args: readonly string[]) => {
-      calls.push([command, ...args]);
-      return { status: 0 };
-    };
-    expect(isDockerDaemonRunning(run)).toBe(true);
-    expect(calls).toEqual([["docker", "info"]]);
+  it("can use Python directly", () => {
+    const { command, args, cwd } = scanInvocation(".", { ...options, docker: false, offline: true }, "/zerra", "python3");
+    expect([command, cwd]).toEqual(["python3", "/zerra"]);
+    expect(args.slice(0, 4)).toEqual(["-m", "agent", "scan", resolve(".")]);
+    expect(args).toContain("--offline");
   });
 });
 
-describe("Git user identity", () => {
-  it("checks the effective user name and email", () => {
-    const calls: string[] = [];
-    const run = (command: string) => {
-      calls.push(command);
-      return command.endsWith("user.name") ? "  Test User\n" : "test@example.com\n";
-    };
-    expect(isGitIdentityConfigured(run)).toBe(true);
-    expect(calls).toEqual(["git config user.name", "git config user.email"]);
-  });
+describe("readHidden", () => {
+  const typed = async function* (...chunks: string[]) { yield* chunks; };
 
-  it.each(["user.name", "user.email"])("rejects a blank %s", (key) => {
-    const run = (command: string) => command.endsWith(key) ? " \n" : "configured\n";
-    expect(isGitIdentityConfigured(run)).toBe(false);
+  it("accepts a paste that includes Enter", async () => {
+    expect(await readHidden(typed("token-123\r"))).toBe("token-123");
   });
-
-  it.each(["user.name", "user.email"])("handles an unset %s", (key) => {
-    const run = (command: string) => {
-      if (command.endsWith(key)) throw new Error("git config exited 1");
-      return "configured\n";
-    };
-    expect(isGitIdentityConfigured(run)).toBe(false);
+  it("handles backspace and Ctrl+C", async () => {
+    expect(await readHidden(typed("a", "x", "\u007f", "b", "\n"))).toBe("ab");
+    expect(await readHidden(typed("a", "\u0003"))).toBeUndefined();
   });
+});
 
-  it("handles Git being unavailable", () => {
-    expect(isGitIdentityConfigured(() => { throw new Error("git not found"); })).toBe(false);
+describe("command line", () => {
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, [join(import.meta.dirname, "../dist/index.js"), ...args], { encoding: "utf8" });
+
+  it.each(["-v", "--version"])("prints the version for %s", (flag) => {
+    expect(cli(flag).stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+  it("rejects an unknown format", () => {
+    const result = cli("scan", "--format", "xml");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Allowed choices");
+  });
+  it("reports whether Docker answers", () => {
+    expect(dockerRunning(() => true)).toBe(true);
+    expect(dockerRunning(() => false)).toBe(false);
   });
 });
