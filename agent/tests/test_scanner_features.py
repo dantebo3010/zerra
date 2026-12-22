@@ -81,6 +81,34 @@ def test_unsafe_yaml_load_rule_works(tmp_path):
     assert [f.line_start for f in scan(tmp_path).findings] == [1]
 
 
+GO_HANDLER = """package x
+
+func handler(w http.ResponseWriter, r *http.Request) {{
+\ttarget := {source}
+\t{line}
+}}
+"""
+
+
+@pytest.mark.parametrize(("source", "line", "found"), [
+    ('r.URL.Query().Get("url")', "resp, err := http.Get(target)", True),
+    ('r.FormValue("url")', 'req, err := http.NewRequest("GET", target, nil)', True),
+    ('"x"', 'resp, err := http.Get(r.URL.Query().Get("url"))', True),
+    ('"https://internal.service/api"', "resp, err := http.Get(target)", False),
+    ('r.FormValue("url")', "}\n\nfunc other(target string) {\n\tresp, err := http.Get(target)", False),
+    ('r.FormValue("url")', 'target = "https://example.com"\n\tresp, err := http.Get(target)', False),
+])
+def test_go_ssrf_follows_request_values(tmp_path, source, line, found):
+    write(tmp_path, {"h.go": GO_HANDLER.format(source=source, line=line)})
+    rules = [f.rule_id for f in scan(tmp_path).findings]
+    assert ("zerra/go/ssrf-user-controlled-url" in rules) is found
+
+
+def test_python_ssrf_follows_values_through_variables(tmp_path):
+    write(tmp_path, {"a.py": "def f():\n    raw = request.args.get('u')\n    url = raw.strip()\n    requests.get(url)\n"})
+    assert [(f.cwe_id, f.line_start) for f in scan(tmp_path).findings] == [("CWE-918", 4)]
+
+
 # ── Secrets ───────────────────────────────────────────────────────────────────
 
 def test_results_never_contain_the_secret(tmp_path):

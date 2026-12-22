@@ -67,6 +67,18 @@ rules:
     fix_hint: "Validate and allowlist destination URLs. Block internal/private IP ranges."
     confidence: 0.7
 
+  - id: zerra/python/ssrf-user-controlled-url
+    title: "User-Controlled URL Reaches an HTTP Client"
+    description: "A value from the request decides where the server connects. An attacker can use it to reach internal services or cloud metadata."
+    severity: high
+    source: 'request\.(?:args|form|values|json|GET|POST|query_params)(?:\.get\([^)]*\)|\[[^\]]*\])'
+    pattern: '(?:requests|httpx|session)\.(?:get|post|put|delete|patch|head|request)\(.*{value}|urlopen\(.*{value}'
+    languages: [python]
+    cwe_id: "CWE-918"
+    owasp_category: "A10:2021 SSRF"
+    fix_hint: "Allow only expected schemes and hosts, reject private addresses, and check every redirect again."
+    confidence: 0.8
+
   # ─── Insecure Deserialization ───────────────────────
   - id: zerra/python/pickle-load
     title: "Insecure Deserialization (pickle)"

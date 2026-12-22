@@ -1,6 +1,8 @@
 """Pattern rule engine.
 
-Rules live in ``agent/scanner/rules/*.yaml`` and are matched line by line.
+Rules live in ``agent/scanner/rules/*.yaml`` and are matched line by line. A rule
+with a ``source`` also follows values: it reports ``pattern`` only where its
+``{value}`` is the source itself or a variable set from it in the same function.
 """
 
 from __future__ import annotations
@@ -52,6 +54,9 @@ class SASTRule:
     vulnerability_type: VulnerabilityType = VulnerabilityType.SAST
     # Report at most one match per file, for rules about something missing.
     once: bool = False
+    # For flow rules: where untrusted values come from, and the sink template.
+    source: Optional[str] = None
+    template: str = ""
 
 
 def load_rules_from_yaml(yaml_path: Path) -> list[SASTRule]:
@@ -63,12 +68,15 @@ def load_rules_from_yaml(yaml_path: Path) -> list[SASTRule]:
     for raw in (data or {}).get("rules", []):
         try:
             negative = raw.get("negative_pattern")
+            source, template = raw.get("source"), raw["pattern"]
+            if source and "{value}" not in template:
+                raise ValueError("a rule with a source needs {value} in its pattern")
             rules.append(SASTRule(
                 id=raw["id"],
                 title=raw["title"],
                 description=raw.get("description", ""),
                 severity=Severity(raw.get("severity", "medium").lower()),
-                pattern=re.compile(raw["pattern"], flags),
+                pattern=re.compile(template.replace("{value}", f"(?:{source})") if source else template, flags),
                 languages=raw.get("languages", []),
                 cwe_id=raw.get("cwe_id"),
                 owasp_category=raw.get("owasp_category"),
@@ -78,6 +86,8 @@ def load_rules_from_yaml(yaml_path: Path) -> list[SASTRule]:
                 negative_pattern=re.compile(negative, flags) if negative else None,
                 vulnerability_type=VulnerabilityType(raw.get("type", "sast")),
                 once=bool(raw.get("once", False)),
+                source=source,
+                template=template,
             ))
         except (KeyError, ValueError, re.error) as error:
             raise ValueError(f"Invalid rule {raw.get('id', '?')} in {yaml_path.name}: {error}") from error
@@ -102,6 +112,38 @@ def _is_comment(line: str, language: str) -> bool:
     if language in _HASH_COMMENTS and line.startswith("#"):
         return True
     return language in _SLASH_COMMENTS and line.startswith(("//", "/*", "* "))
+
+
+_FUNCTION_EDGE = re.compile(r"(?:func|def|async def|class|function|async function|export)\b|\}")
+_ASSIGNMENT = re.compile(r"\s*(?:(?:const|let|var)\s+)?(\w+)(?:\s*,\s*\w+)*\s*(?::=|=(?!=))(.*)")
+
+
+def _flow_matches(rule: SASTRule, lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Lines where a value from the rule's source reaches its sink.
+
+    This follows plain assignments inside one function. It does not see calls
+    into other functions, so it misses some flows rather than guessing.
+    """
+    source = re.compile(rule.source or "", re.IGNORECASE)
+    tainted: set[str] = set()
+    matches = []
+    for number, line in lines:
+        if _FUNCTION_EDGE.match(line):
+            tainted = set()
+        names = "|".join(sorted(map(re.escape, tainted)))
+        value = f"(?:{rule.source}" + (rf"|\b(?:{names})\b" if names else "") + ")"
+        reached = re.search(rule.template.replace("{value}", value), line, re.IGNORECASE)
+        if reached:
+            matches.append((number, line))
+        assignment = _ASSIGNMENT.match(line)
+        if assignment:
+            target, expression = assignment.groups()
+            used = names and re.search(rf"\b(?:{names})\b", expression)
+            if not reached and (source.search(expression) or used):
+                tainted.add(target)
+            else:
+                tainted.discard(target)
+    return matches
 
 
 def scan_file_with_rules(
@@ -135,9 +177,11 @@ def scan_file_with_rules(
             continue
         if rule.negative_pattern and rule.negative_pattern.search(content):
             continue
-        for number, line in lines:
-            if not rule.pattern.search(line):
-                continue
+        matches = (
+            _flow_matches(rule, lines) if rule.source
+            else [(number, line) for number, line in lines if rule.pattern.search(line)]
+        )
+        for number, line in matches:
             findings.append(Finding(
                 title=rule.title,
                 description=rule.description,
