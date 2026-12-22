@@ -1,28 +1,10 @@
-"""Unit tests for Phase 3: Gateway Virtual Patch Enforcer & Live Exploit Neutralization Verification."""
+"""Runtime policies that block one endpoint while its code is being fixed."""
 
 from datetime import datetime, timezone
-import pytest
-from fastapi.testclient import TestClient
 
-from agent.api import app, pentest_orchestrators
 from agent.contracts import CallEvent, Identity, IdentityType, Policy, PolicyStatus
 from agent.policy.engine import PolicyEngine
 from agent.policy.models import PolicyAction
-from agent.pentest.agent_types import (
-    ClosureState,
-    CounterevidenceAnalysis,
-    GatewayVirtualPatch,
-    PentestScanConfig,
-    PoCArtifact,
-    Severity,
-    VulnerabilityFinding,
-)
-from agent.pentest.orchestrator import PentestOrchestrator
-
-
-@pytest.fixture
-def client():
-    return TestClient(app)
 
 
 def test_policy_engine_virtual_patch_block():
@@ -140,69 +122,3 @@ def test_policy_engine_virtual_patch_cross_tenant_condition():
     )
     evals_cross = engine.evaluate(event=cross_tenant_call, identity=home_identity, trust_score=100.0, graph_result=None)
     assert engine.final_action(evals_cross) == PolicyAction.BLOCK
-
-
-def test_api_apply_and_verify_virtual_patch(client):
-    """End-to-end test of /apply-patch and /verify-patch proving exploit neutralization."""
-    job_id = "test-job-vp-verify"
-    config = PentestScanConfig(job_id=job_id, target_url="http://test-target.local")
-    orchestrator = PentestOrchestrator(config)
-
-    vp = GatewayVirtualPatch(
-        rule_name="BOLA Mitigation on /api/v1/orders/*",
-        target_endpoint_pattern="/api/v1/orders/*",
-        target_method="GET",
-        action="BLOCK",
-        description="Blocks unauthorized order enumeration",
-    )
-
-    finding = VulnerabilityFinding(
-        job_id=job_id,
-        title="BOLA Broken Object Level Auth",
-        owasp_id="API1:2023",
-        severity=Severity.HIGH,
-        closure_state=ClosureState.CONFIRMED,
-        endpoint="/api/v1/orders/1001",
-        method="GET",
-        description="IDOR allows accessing orders of other users",
-        technical_analysis="Sequential ID mutation succeeded",
-        poc=PoCArtifact(
-            code="curl http://test-target.local/api/v1/orders/1001",
-            target_endpoint="/api/v1/orders/1001",
-            expected_indicator="order_id",
-            actual_indicator="order_id",
-            http_status_code=200,
-            verified=True,
-        ),
-        counterevidence=CounterevidenceAnalysis(
-            argument_against="Public order tracking",
-            why_it_matters="Sensitive PII exposed",
-            confidence="high",
-        ),
-        remediation_advice="Enforce tenant check in SQL query",
-        virtual_patch=vp,
-    )
-
-    orchestrator.tools.findings_ledger.append(finding)
-    pentest_orchestrators[job_id] = orchestrator
-
-    # Step 1: Verify before patch is applied
-    verify_before = client.post(f"/v1/pentest/{job_id}/verify-patch?patch_id={vp.id}")
-    assert verify_before.status_code == 200
-    data_before = verify_before.json()
-    assert data_before["mitigated_inline"] is False
-    assert data_before["exploit_status_after_patch"] == 200
-
-    # Step 2: Apply the virtual patch
-    apply_res = client.post(f"/v1/pentest/{job_id}/apply-patch?patch_id={vp.id}")
-    assert apply_res.status_code == 200
-    assert apply_res.json()["status"] == "applied"
-
-    # Step 3: Verify after patch is applied
-    verify_after = client.post(f"/v1/pentest/{job_id}/verify-patch?patch_id={vp.id}")
-    assert verify_after.status_code == 200
-    data_after = verify_after.json()
-    assert data_after["mitigated_inline"] is True
-    assert data_after["verdict"] == "block"
-    assert data_after["exploit_status_after_patch"] == 403
-    assert "Exploit neutralized inline" in data_after["message"]

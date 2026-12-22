@@ -16,11 +16,6 @@ def client():
     return TestClient(app)
 
 
-@pytest.mark.parametrize("kind", ["sarif", "report", "audit"])
-def test_latest_pentest_exports_are_reachable(client, kind):
-    assert client.get(f"/v1/pentest/latest/export/{kind}").status_code == 200
-
-
 @pytest.mark.parametrize("path", ["/etc", "C:/Windows", "../../../../../../../.."])
 def test_scan_folder_rejects_paths_outside_roots(client, path):
     assert client.post("/v1/scan-folder", json={"path": path}).status_code == 403

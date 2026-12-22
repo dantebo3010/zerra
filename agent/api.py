@@ -11,10 +11,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agent.core.state import engine, pentest_orchestrators, restore_state
+from agent.core.state import engine, restore_state
 from agent.routers import ALL_ROUTERS
 
-__all__ = ["app", "create_app", "engine", "pentest_orchestrators"]
+__all__ = ["app", "create_app", "engine"]
 
 
 @asynccontextmanager

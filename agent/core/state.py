@@ -18,7 +18,7 @@ from agent.db.database import get_db
 from agent.main import create_demo_engine
 from agent.mock_data import MockDataStore
 from agent.notifications.dispatcher import NotificationDispatcher
-from agent.pentest import PentestOrchestrator
+from agent.pentest import PentestJob
 from agent.policy_recommendations import PolicyRecommendationService
 from agent.policy_recommendations.service import PolicyRecommendation
 from agent.scanner.repo_scanner import RepoScanner
@@ -34,7 +34,7 @@ scanner = RepoScanner()
 risk_cards: list[RiskCard] = []
 investigations: dict[str, Investigation] = {}
 recommendations: dict[str, PolicyRecommendation] = {}
-pentest_orchestrators: dict[str, PentestOrchestrator] = {}
+pentest_jobs: dict[str, PentestJob] = {}
 
 _notifier: NotificationDispatcher | None = None
 
