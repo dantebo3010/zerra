@@ -3,7 +3,10 @@
 import os
 import sqlite3
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
+
 import pytest
 
 from agent.scanner.models import Finding, Severity, VulnerabilityType, ScanConfig, ScanMode
@@ -98,6 +101,33 @@ def test_database_persistence_and_stats(tmp_path):
     assert finding.title == result.findings[0].title
     assert finding.metadata["repo_url"] == str(project)
     assert db.get_finding("missing") is None
+
+
+def test_average_days_open(tmp_path):
+    db = ZerraDatabase(str(tmp_path / "days.db"))
+    today = datetime.now(timezone.utc)
+
+    def scan(days_ago, *lines, branch="main"):
+        project = tmp_path / uuid4().hex
+        project.mkdir()
+        (project / "app.py").write_text("import hashlib\n" + "\n".join(lines) + "\n")
+        result = RepoScanner().scan(ScanConfig(repo_url="shop", branch=branch), project)
+        result.started_at = today - timedelta(days=days_ago)
+        db.save_scan(result)
+        return result
+
+    evaluated, hashed = "result = eval(input())", "hashlib.md5(b'x')"
+    scan(10, evaluated, hashed)
+    assert db.average_days_open() is None
+    scan(9, branch="other")
+    assert db.average_days_open() is None, "another branch does not count as a fix"
+    latest = scan(6, hashed)
+    assert db.average_days_open() == 4
+    db.set_dismissed(latest.findings[0].id, True, "Used as a checksum")
+    assert db.average_days_open() == 7, "4 days to a fix and 10 to a dismissal"
+    scan(2, evaluated)
+    scan(0)
+    assert db.get_stats()["average_days_open"] == 5.3, "a problem that comes back is counted again"
 
 
 def test_older_databases_gain_the_new_columns(tmp_path):

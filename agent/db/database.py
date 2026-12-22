@@ -53,6 +53,10 @@ _ADDED_COLUMNS = (
 )
 
 
+def _days(start: str, end: str) -> float:
+    return max((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 86400, 0.0)
+
+
 class ZerraDatabase:
     """Thread-safe SQLite database manager for Zerra."""
 
@@ -463,11 +467,46 @@ class ZerraDatabase:
                for name in ("critical", "high", "medium", "low")},
             # The lowest grade of any repository, or None before the first scan.
             "overall_grade": worst,
+            "average_days_open": self.average_days_open(),
             "recent_scans": [{
                 "id": row["id"], "repo_url": row["repo_url"], "grade": row["security_score"],
                 "findings": row["findings_count"], "completed_at": row["completed_at"],
             } for row in recent],
         }
+
+    def average_days_open(self) -> Optional[float]:
+        """Average days from first seeing a problem until it was fixed or dismissed.
+
+        None until one is closed. A problem that comes back starts again. Scans
+        are compared only with others of the same branch and depth.
+        """
+        with self._get_conn() as conn:
+            scans = conn.execute(
+                "SELECT id, repo_url, branch, mode, started_at FROM scans "
+                "WHERE status = 'completed' AND pull_request IS NULL ORDER BY started_at").fetchall()
+            found: dict[str, dict[str, str]] = {}
+            for row in conn.execute("SELECT scan_id, fingerprint, status FROM findings WHERE fingerprint IS NOT NULL"):
+                found.setdefault(row["scan_id"], {})[row["fingerprint"]] = row["status"]
+            dismissed_at = {(row["repo_url"], row["fingerprint"]): row["created_at"]
+                            for row in conn.execute("SELECT repo_url, fingerprint, created_at FROM dismissals")}
+        first_seen: dict[tuple, str] = {}
+        closed: dict[tuple, float] = {}
+        previous: dict[tuple, dict[str, str]] = {}
+        for scan in scans:
+            series = (scan["repo_url"], scan["branch"], scan["mode"])
+            now = found.get(scan["id"], {})
+            for name, status in previous.get(series, {}).items():
+                if name not in now:
+                    since = first_seen.pop((*series, name))
+                    if status == FindingStatus.OPEN.value:
+                        closed[(*series, name, scan["id"])] = _days(since, scan["started_at"])
+            for name, status in now.items():
+                since = first_seen.setdefault((*series, name), scan["started_at"])
+                decided = dismissed_at.get((scan["repo_url"], name))
+                if status != FindingStatus.OPEN.value and decided:
+                    closed[(*series, name, "dismissed")] = _days(since, decided)
+            previous[series] = now
+        return round(sum(closed.values()) / len(closed), 1) if closed else None
 
     def get_trends(self, days: int = 30, repo_url: Optional[str] = None) -> list[dict[str, Any]]:
         """Findings by severity for each full scan in the period, oldest first."""
