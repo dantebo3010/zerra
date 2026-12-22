@@ -1,0 +1,224 @@
+"""Fixes, pull requests, comments, dismissals and restarts, without a network."""
+
+import subprocess
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agent import pr_engine
+from agent.api import app
+from agent.core import state
+from agent.core.scanning import PullRequestRef, execute_scan
+from agent.db.database import get_db
+from agent.integrations import git_auth, pr_feedback
+from agent.pr_engine import PREngine
+from agent.queue import JobStatus, ScanQueue
+from agent.sandbox import TestOutcome, TestStatus
+from agent.scanner.models import ScanConfig, ScanMode
+
+VULNERABLE = '''import sqlite3
+
+
+def find(cur, name):
+    query = "SELECT * FROM users WHERE name = '" + name + "'"
+    cur.execute(query)
+    return cur.fetchall()
+'''
+
+
+class FakeGitHub:
+    """Records calls instead of making them."""
+
+    def __init__(self, token=""):
+        self.pulls, self.issues, self.statuses, self.comments, self.sarif = [], [], [], {}, 0
+
+    def branch_exists(self, _owner, _repo, branch):
+        return any(pull["head_branch"] == branch for pull in self.pulls)
+
+    def create_pull_request(self, _owner, _repo, **data):
+        self.pulls.append(data)
+        return {"number": len(self.pulls), "html_url": f"https://github.com/o/r/pull/{len(self.pulls)}"}
+
+    def find_open_issue(self, _owner, _repo, marker):
+        return next((issue for issue in self.issues if marker in issue["body"]), None)
+
+    def create_issue(self, _owner, _repo, **data):
+        self.issues.append({**data, "number": len(self.issues) + 1})
+        return {"number": len(self.issues), "html_url": "https://github.com/o/r/issues/1"}
+
+    def upsert_pr_comment(self, _owner, _repo, number, _marker, body):
+        self.comments[number] = body
+
+    def set_commit_status(self, _owner, _repo, sha, status, text):
+        self.statuses.append((sha, status, text))
+
+    def upload_sarif(self, *_args):
+        raise RuntimeError("GitHub API error 403")
+
+
+def git(folder, *arguments):
+    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *arguments],
+                          cwd=folder, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def repository(tmp_path):
+    """A clone with a bare remote standing in for GitHub."""
+    remote, clone = tmp_path / "remote.git", tmp_path / "clone"
+    git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(remote))
+    git(tmp_path, "init", "--quiet", "-b", "main", str(clone))
+    (clone / "app.py").write_text(VULNERABLE, newline="\n")
+    (clone / "x.py").write_text("eval(data)\n", newline="\n")
+    git(clone, "add", "-A")
+    git(clone, "commit", "--quiet", "-m", "start")
+    git(clone, "remote", "add", "origin", str(remote))
+    git(clone, "push", "--quiet", "origin", "main")
+    return clone, remote
+
+
+@pytest.fixture
+def engine(repository, monkeypatch):
+    fake = FakeGitHub()
+    monkeypatch.setattr(pr_engine, "GitHubClient", lambda _token: fake)
+    built = PREngine("secret-token", "https://github.com/o/r", repository[0], base_branch="main")
+    built._remote = str(repository[1])
+    return built, fake
+
+
+def scan(folder):
+    return execute_scan(ScanConfig(repo_url=str(folder), mode=ScanMode.QUICK))
+
+
+def test_fix_reaches_a_pull_request_and_the_rest_become_issues(engine, repository, monkeypatch):
+    built, fake = engine
+    clone, remote = repository
+    monkeypatch.setattr(pr_engine, "run_tests", lambda _folder: TestOutcome(TestStatus.NOT_RUN, "No tests were found"))
+    (clone / "notes.txt").write_text("unsaved work")
+    result = scan(clone)
+
+    report = built.process(result)
+    assert (len(report.prs_opened), len(report.issues_opened)) == (1, 1), (report.skipped, report.issues_opened)
+    branch = fake.pulls[0]["head_branch"]
+    pushed = git(remote, "show", f"{branch}:app.py")
+    assert 'query = "SELECT * FROM users WHERE name = ?"' in pushed and "cur.execute(query, (name,))" in pushed
+    assert "Tests were not run" in fake.pulls[0]["body"]
+    # The developer's folder is untouched and the worktree is gone.
+    assert (clone / "app.py").read_text() == VULNERABLE and (clone / "notes.txt").exists()
+    assert git(clone, "worktree", "list").count("\n") == 0
+
+    # A second run must not repeat anything.
+    again = built.process(scan(clone))
+    assert (len(again.prs_opened), len(again.issues_opened)) == (0, 0)
+    assert all(item["reason"].startswith("Already") for item in again.skipped)
+
+
+def test_fix_is_dropped_only_when_it_breaks_the_tests(engine, repository, monkeypatch):
+    built, fake = engine
+    broken = TestOutcome(TestStatus.FAILED, "boom")
+    outcomes = iter([broken, TestOutcome(TestStatus.PASSED, "")])
+    monkeypatch.setattr(pr_engine, "run_tests", lambda _folder: next(outcomes))
+    built.process(scan(repository[0]))
+    assert fake.pulls == []
+
+    monkeypatch.setattr(pr_engine, "run_tests", lambda _folder: broken)
+    built.process(scan(repository[0]))
+    assert "also fail without this change" in fake.pulls[0]["body"]
+
+
+def test_token_stays_out_of_git_arguments_and_errors(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(command, **options):
+        seen.update(command=command, env=options["env"])
+        return subprocess.CompletedProcess(command, 1, "", "fatal: https://x:tok-123@github.com/o/r denied tok-123")
+
+    monkeypatch.setattr(git_auth.subprocess, "run", fake_run)
+    result = git_auth.run_git(["push", "https://github.com/o/r"], tmp_path, token="tok-123")
+    assert "tok-123" not in " ".join(seen["command"]) + result.stderr
+    assert any(value.startswith("AUTHORIZATION: basic ") for value in seen["env"].values())
+
+
+def test_dismissal_lasts_and_covers_only_that_finding(repository):
+    clone, _ = repository
+    client = TestClient(app)
+    first = scan(clone)
+    target = next(f for f in first.findings if f.file_path == "x.py")
+    assert client.post(f"/v1/findings/{target.id}/dismiss", json={"reason": "test data"}).json()["status"] == "false_positive"
+
+    # Lines may move and the same rule may match elsewhere.
+    (clone / "x.py").write_text("\n\neval(data)\n")
+    (clone / "y.py").write_text("eval(other)\n")
+    second = scan(clone)
+    status = {f.file_path: f.status.value for f in second.findings}
+    assert (status["x.py"], status["y.py"]) == ("false_positive", "open")
+    assert len(second.open_findings) == len(second.findings) - 1
+    assert any(item["reason"] == "test data" for item in client.get("/v1/dismissals").json())
+
+    moved = next(f for f in second.findings if f.file_path == "x.py")
+    assert client.post(f"/v1/findings/{moved.id}/restore").json()["status"] == "open"
+    assert {f.file_path: f.status.value for f in scan(clone).findings}["x.py"] == "open"
+
+
+def test_pull_request_comment_separates_new_findings(repository, monkeypatch):
+    clone, _ = repository
+    fake = FakeGitHub()
+    monkeypatch.setattr(pr_feedback, "GitHubClient", lambda _token: fake)
+    baseline = scan(clone)
+    (clone / "new.py").write_text("exec(code)  # </summary> @everyone\n")
+    pull = PullRequestRef(full_name="o/r", number=7, head_sha="abc")
+    result = execute_scan(ScanConfig(repo_url=str(clone), mode=ScanMode.QUICK, github_token="t"), pull)
+
+    body = fake.comments[7]
+    assert body.startswith(pr_feedback.MARKER)
+    assert f"**1 new** and {len(baseline.findings)} already" in body
+    assert fake.statuses[0][:2] == ("abc", "failure")
+    # Pull request scans must not replace the baseline.
+    assert get_db().known_fingerprints(str(clone)) == {f.fingerprint for f in baseline.findings}
+    assert get_db().get_scan(result.id)["pull_request"] == 7
+
+
+def test_queue_runs_jobs_and_survives_a_restart(repository):
+    client = TestClient(app)
+    job = client.post("/v1/queue/scan", json={
+        "repo_url": str(repository[0]), "mode": "quick", "github_token": "job-secret"}).json()
+    for _ in range(100):
+        job = client.get(f"/v1/queue/jobs/{job['id']}").json()
+        if job["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert job["status"] == "completed" and client.get(f"/v1/scans/{job['scan_id']}").status_code == 200
+    assert not any("job-secret" in str(record) for record in get_db().load_records("scan_job"))
+
+    get_db().save_record("scan_job", "job-stuck", {
+        "id": "job-stuck", "config": {"repo_url": "x"}, "status": "running"})
+    restarted = ScanQueue()
+    assert restarted.get_job(job["id"]).status == JobStatus.COMPLETED
+    assert "restarted" in restarted.get_job("job-stuck").error
+
+
+def test_runtime_state_survives_a_restart():
+    with TestClient(app) as client:
+        client.post("/v1/attack-sim/run")
+        for number in range(1, 9):
+            client.get(f"/demo/invoices/inv-b-{number:03d}", headers={"Authorization": "Bearer demo-attacker-token"})
+        client.post("/v1/identities/finance-agent/revoke")
+        cards = client.get("/v1/risk-cards").json()
+        assert cards
+    state.risk_cards.clear()
+    state.engine.registry.restore("finance-agent")
+    with TestClient(app) as client:
+        assert [c["id"] for c in client.get("/v1/risk-cards").json()] == [c["id"] for c in cards]
+        revoked = {i["id"]: i["is_revoked"] for i in client.get("/v1/identities").json()}
+        assert revoked["finance-agent"]
+        client.post("/v1/identities/finance-agent/restore")
+
+
+def test_trends_and_exports(repository):
+    client = TestClient(app)
+    result = scan(repository[0])
+    trend = client.get("/v1/dashboard/trends", params={"repo_url": str(repository[0])}).json()
+    assert trend[-1]["id"] == result.id and trend[-1]["high_count"] == result.high_count
+    assert client.get(f"/v1/scans/{result.id}/sbom").json()["bomFormat"] == "CycloneDX"
+    assert client.get(f"/v1/scans/{result.id}/sarif").json()["version"] == "2.1.0"
