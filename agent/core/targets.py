@@ -30,15 +30,17 @@ def scan_roots() -> list[Path]:
 
 def resolve_local_folder(raw: str) -> Path:
     """Resolve a local folder, rejecting anything outside the allowed roots."""
-    folder = Path(raw).expanduser().resolve()
-    if not any(folder.is_relative_to(root) for root in scan_roots()):
-        raise HTTPException(
-            status_code=403,
-            detail="Path is outside the allowed scan roots. Set ZERRA_SCAN_ROOTS to permit it.",
-        )
-    if not folder.is_dir():
-        raise HTTPException(status_code=400, detail=f"Path is not a directory: {raw}")
-    return folder
+    # The trailing separator keeps "/home/ann" from matching "/home/anna".
+    folder = os.path.join(os.path.realpath(os.path.expanduser(raw)), "")
+    for root in scan_roots():
+        if folder.startswith(os.path.join(root, "")):
+            if not os.path.isdir(folder):
+                raise HTTPException(status_code=400, detail=f"Path is not a directory: {raw}")
+            return Path(folder)
+    raise HTTPException(
+        status_code=403,
+        detail="Path is outside the allowed scan roots. Set ZERRA_SCAN_ROOTS to permit it.",
+    )
 
 
 def validate_target(raw: str) -> str:
