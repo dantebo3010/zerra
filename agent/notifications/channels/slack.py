@@ -55,11 +55,5 @@ class SlackChannel:
             blocks.append(self._section(f"<{self._dashboard}/dashboard/scans?id={scan_result.id}|Open the scan>"))
         self._send(title, blocks)
 
-    def send_finding_alert(self, finding: Finding, repo_name: str = "") -> None:
-        title = f"Zerra: {finding.severity.value} finding in {_escape(repo_name or 'a repository')}"
-        self._send(title, [self._section(
-            f"*{title}*\n{_escape(finding.title)}\n`{_escape(finding.file_path or '-')}:{finding.line_start or '-'}`"
-        )])
-
     def send_test(self) -> None:
         self._send("Zerra can post to this channel.", [self._section("Zerra can post to this channel.")])

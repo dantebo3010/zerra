@@ -14,12 +14,22 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "Git is not in
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker is not installed. See https://docs.docker.com/get-docker/" }
 Invoke-Checked "Docker is not running. Start Docker Desktop and run this again." { docker info --format "Docker {{.ServerVersion}}" }
 
-if (Test-Path (Join-Path $folder ".git")) {
+$installed = Test-Path (Join-Path $folder ".git")
+if ($installed) {
+    git -C $folder rev-parse --verify --quiet HEAD | Out-Null
+    $installed = $LASTEXITCODE -eq 0
+}
+if ($installed) {
     Write-Host "Updating $folder"
     Invoke-Checked "Could not update $folder" { git -C $folder pull --ff-only }
 } else {
+    # Not "git clone", because the folder can already hold saved credentials.
     Write-Host "Installing to $folder"
-    Invoke-Checked "Could not download Zerra" { git clone --depth 1 $repository $folder }
+    Invoke-Checked "Could not create $folder" { git init --quiet $folder }
+    Invoke-Checked "Could not prepare $folder" { git -C $folder config remote.origin.url $repository }
+    Invoke-Checked "Could not prepare $folder" { git -C $folder config remote.origin.fetch "+refs/heads/main:refs/remotes/origin/main" }
+    Invoke-Checked "Could not download Zerra" { git -C $folder fetch --quiet --depth 1 origin main }
+    Invoke-Checked "Could not install Zerra" { git -C $folder checkout --quiet -B main --track origin/main }
 }
 
 Push-Location $folder
@@ -32,9 +42,9 @@ try {
             Invoke-Checked "Could not install the CLI" { npm ci --silent }
             Invoke-Checked "Could not build the CLI" { npm run --silent build }
         } finally { Pop-Location }
-        Write-Host "Command line: node $folder\cli\dist\index.js --help"
+        Write-Host "Command line: node `"$folder\cli\dist\index.js`" --help"
     }
 } finally { Pop-Location }
 Write-Host "Dashboard:    http://localhost:3000/dashboard"
 Write-Host "Settings:     $folder\.env"
-Write-Host "Stop:         docker compose --file $folder\compose.yaml stop"
+Write-Host "Stop:         docker compose --file `"$folder\compose.yaml`" stop"

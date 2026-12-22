@@ -227,6 +227,12 @@ def _file_list_keys() -> list[str]:
     return list(_file_load().keys())
 
 
+def _token_key(repo_url: str) -> str:
+    """One name for every way to write a repository's address."""
+    address = repo_url.strip().lower().removeprefix("https://").removeprefix("http://")
+    return f"github-token:{address.rstrip('/').removesuffix('.git')}"
+
+
 # ── CredentialVault facade ─────────────────────────────────────────────────
 
 class CredentialVault:
@@ -297,22 +303,27 @@ class CredentialVault:
         return self.get(key) is not None
 
     def get_github_token(self, repo_url: str) -> Optional[str]:
-        """Get the GitHub token for a given repo URL (falls back to GITHUB_TOKEN env)."""
-        # Normalize URL to a stable key
-        normalized = repo_url.rstrip("/").lower().replace("https://", "").replace("http://", "")
-        key = f"github-token:{normalized}"
-        return self.get(key) or os.environ.get("GITHUB_TOKEN")
+        """The token for a repository: its own, then the shared one that the
+        settings page saves, then the GITHUB_TOKEN environment variable."""
+        key = _token_key(repo_url)
+        # Older versions kept a trailing ".git" in the name.
+        return (self.get(key) or self.get(f"{key}.git") or self.get("GITHUB_TOKEN")
+                or os.environ.get("GITHUB_TOKEN") or None)
+
+    def has_github_token(self, repo_url: str) -> bool:
+        """Whether a repository has a token of its own."""
+        key = _token_key(repo_url)
+        return self.has(key) or self.has(f"{key}.git")
 
     def set_github_token(self, repo_url: str, token: str) -> None:
-        """Store a GitHub token for a repo URL."""
-        normalized = repo_url.rstrip("/").lower().replace("https://", "").replace("http://", "")
-        self.set(f"github-token:{normalized}", token)
-
+        """Store the GitHub token of a repository."""
+        self.set(_token_key(repo_url), token)
 
     def delete_github_token(self, repo_url: str) -> None:
-        """Forget the GitHub token of a repo URL."""
-        normalized = repo_url.rstrip("/").lower().replace("https://", "").replace("http://", "")
-        self.delete(f"github-token:{normalized}")
+        """Forget the GitHub token of a repository."""
+        key = _token_key(repo_url)
+        self.delete(key)
+        self.delete(f"{key}.git")
 
 
 # ── Module-level singleton ─────────────────────────────────────────────────

@@ -5,7 +5,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.3.0] - Unreleased
+## 0.3.0 - Unreleased
 
 ### Added
 - A live demo on the website that runs the real scanner on pasted code or a public GitHub repository.
@@ -24,11 +24,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Installing with Docker Compose, the installers, and the CI and release workflows.
 - The license is Apache 2.0 everywhere. The README named a different one.
+- AWS keys and generated secrets in `.env` files were missed when the value had no quotes.
+- Files saved as UTF-16 or with a byte order mark, which PowerShell and some editors write, were not read correctly.
+- Blocking `CWE-79` in `zerra.yml` also blocked `CWE-798`, and a mistake in the file was ignored. A mistake now fails the check.
+- A GitHub token saved on the settings page was not used for scans or pull request reviews.
+- A new scan could open a second pull request for the same problem.
+- The dashboard showed a fixed trust score instead of the current one.
 
 ### Removed
 - The waiting list on the website.
 
-## [0.2.0] — 2026-10-03
+## 0.2.0 — 2026-10-03
 
 ### Added
 - **CLI v0.2** (`@zerra/cli`) — full-featured command line interface:
@@ -70,7 +76,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.1.0] — 2026-09-15
+## 0.1.0 — 2026-09-15
 
 ### Added
 - Initial release of the Zerra security platform
@@ -84,7 +90,3 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **Prisma schema** — shared PostgreSQL models for scans, findings, and repositories
 - **SARIF export** — OASIS SARIF 2.1.0 compatible output
 - **Docker Compose stack** — Postgres 16, Go gateway, Python inference, Next.js dashboard, Nginx
-
-[0.3.0]: https://github.com/sjsreehari/zerra/compare/main
-[0.2.0]: https://github.com/sjsreehari/zerra/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/sjsreehari/zerra/releases/tag/v0.1.0

@@ -31,6 +31,10 @@ class TrustScoreStore:
     def __init__(self) -> None:
         self._latest_scores: dict[str, float] = {}
 
+    def get_score(self, identity_id: str) -> float | None:
+        """The score after the latest call, or None before the first one."""
+        return self._latest_scores.get(identity_id)
+
     def process(self, inputs: TrustScoreInputs) -> TrustScoreResult:
         sensitive_penalty = min(.15, .05 * len(inputs.sensitive_fields_touched))
         risk = max(inputs.graph_risk_score, inputs.sequence_risk_score)

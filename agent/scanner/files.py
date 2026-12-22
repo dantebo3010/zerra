@@ -11,6 +11,7 @@ import pathspec
 
 DEFAULT_EXCLUDED_DIRS = (
     ".git", "node_modules", "vendor", "__pycache__", "dist", "build", ".next", "venv", ".venv",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
 )
 IGNORE_FILE = ".zerraignore"
 
@@ -30,11 +31,19 @@ class ProjectFiles:
         return len(self.files)
 
 
+def read_source(path: Path) -> str:
+    """Read a text file as a scanner needs it: any line endings, with or without
+    a byte order mark, and UTF-16, which PowerShell writes by default."""
+    raw = path.read_bytes()
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    return raw.decode(encoding, errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _load_ignore(root: Path) -> pathspec.GitIgnoreSpec | None:
     ignore_file = root / IGNORE_FILE
     if ignore_file.is_symlink() or not ignore_file.is_file():
         return None
-    lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    lines = read_source(ignore_file).splitlines()
     return pathspec.GitIgnoreSpec.from_lines(lines)
 
 

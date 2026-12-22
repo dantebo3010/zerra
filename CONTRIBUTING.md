@@ -32,7 +32,7 @@ npm run dev
 
 | Part | Command |
 | --- | --- |
-| Agent | `python -m pytest` |
+| Agent | `ruff check agent && python -m pytest` |
 | Agent, tests that use the internet | `python -m pytest -m network` |
 | Website | `npm run lint && npm run build` in `frontend/` |
 | Command line | `npm test` in `cli/` |

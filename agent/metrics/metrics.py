@@ -1,5 +1,6 @@
 """In-memory demo scoreboard. Detection rate is detected malicious calls / labeled malicious calls."""
 
+from collections import deque
 from math import ceil
 
 from pydantic import BaseModel, Field
@@ -45,7 +46,7 @@ class ZerraMetrics:
     def snapshot(self) -> MetricsSnapshot:
         ordered = sorted(self._latencies)
         p95 = ordered[ceil(len(ordered) * .95) - 1] if ordered else 0.0
-        return MetricsSnapshot(requests_scored=len(self._latencies), attacks_detected=self._detected,
+        return MetricsSnapshot(requests_scored=self._blocked + self._step_up + self._allowed, attacks_detected=self._detected,
                                false_positives=self._false_positives, p95_latency_ms=p95,
                                blocked_count=self._blocked, step_up_count=self._step_up, allowed_count=self._allowed,
                                first_flagged_call_by_scenario=dict(self._first_flags),
@@ -53,6 +54,7 @@ class ZerraMetrics:
                                average_latency_ms=(sum(self._latencies) / len(self._latencies) if self._latencies else 0.0))
 
     def reset(self) -> None:
-        self._latencies: list[float] = []
+        # Latency figures cover the latest calls, so memory stays the same size.
+        self._latencies: deque[float] = deque(maxlen=10_000)
         self._blocked = self._step_up = self._allowed = self._detected = self._malicious = self._false_positives = 0
         self._first_flags: dict[str, int] = {}

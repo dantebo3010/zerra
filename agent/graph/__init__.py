@@ -1,5 +1,5 @@
-"""Small local temporal intent graph used by the security core."""
-from .config import GraphConfig
+"""Recent calls of each identity, and how unusual the next one is."""
+
 from .store import GraphScoreResult, IntentGraphStore
 
-__all__ = ["GraphConfig", "GraphScoreResult", "IntentGraphStore"]
+__all__ = ["GraphScoreResult", "IntentGraphStore"]

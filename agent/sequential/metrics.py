@@ -1,9 +1,9 @@
-from collections import defaultdict
+from collections import defaultdict, deque
 
 
 class SequenceMetrics:
     def __init__(self) -> None:
-        self.latencies_ms: list[float] = []
+        self.latencies_ms: deque[float] = deque(maxlen=10_000)
         self.pattern_counts: dict[str, int] = defaultdict(int)
 
     def record(self, latency_ms: float, pattern_name: str | None) -> None:

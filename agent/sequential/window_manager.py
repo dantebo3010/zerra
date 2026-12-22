@@ -1,8 +1,7 @@
 """In-memory, bounded sliding windows keyed by identity."""
 
 from collections import deque
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import timedelta
 
 from .config import WINDOW_SIZE, WINDOW_TTL_SECONDS
 from .models import CallEvent, SequenceWindow

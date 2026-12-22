@@ -42,6 +42,9 @@ class OllamaClient:
         try:
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 result = json.loads(response.read())
-            return json.loads(result["response"])
+            answer = json.loads(result["response"])
+            if not isinstance(answer, dict):
+                raise ValueError("the answer is not an object")
+            return answer
         except (URLError, OSError, KeyError, ValueError) as error:
             raise OllamaUnavailable("Ollama analysis is unavailable") from error

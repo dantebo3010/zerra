@@ -50,6 +50,18 @@ async def github_webhook(
     # GitHub can send a delivery twice. The first request to store its ID wins.
     if x_github_delivery and not get_db().add_record_once("webhook_delivery", x_github_delivery):
         return {"event": event_type, "processed": 0, "results": [], "duplicate": True}
+    try:
+        results = await _queue_scans(event_type, payload)
+    except Exception:
+        # Let "Redeliver" on GitHub, which sends the same ID, try again.
+        if x_github_delivery:
+            get_db().delete_record("webhook_delivery", x_github_delivery)
+        raise
+    return {"event": event_type, "processed": len(results), "results": results}
+
+
+async def _queue_scans(event_type: str, payload: dict) -> list[dict]:
+    """Queue a scan for each monitored repository in an event."""
     installation = (payload.get("installation") or {}).get("id")
     monitored = {_full_name(repo["url"]): repo for repo in get_db().list_repos()}
     results = []
@@ -80,7 +92,7 @@ async def github_webhook(
             config.mode = ScanMode.QUICK if config.target_paths else config.mode
         job = await scan_queue.enqueue(config, repo_id=repo["id"], pull_request=pull_request)
         results.append({"repo": event.repo_full_name, "job_id": job.id, "status": "queued"})
-    return {"event": event_type, "processed": len(results), "results": results}
+    return results
 
 
 def _changed_files(pull_request: PullRequestRef, token: str | None) -> list[str]:

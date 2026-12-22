@@ -37,7 +37,7 @@ flowchart LR
 
 ## Runtime protection
 
-Your API sends each call to `POST /v1/evaluate` and gets back allow, verify or block. The decision combines the caller's trust score (`trust/`), how unusual the records are for that caller (`graph/`) and the active policies (`policy/`). Traffic history and trust scores are kept in memory. Policies, revoked identities and reports are stored.
+Your API sends each call to `POST /v1/evaluate` and gets back allow, verify or block. `graph/` looks at how many different records the caller read recently, and `sequential/` looks for patterns such as counting through IDs. `trust/` turns both into a trust score, and `policy/` can overrule the result. Traffic history and trust scores are kept in memory. Policies, revoked identities and reports are stored.
 
 ## The hosted demo
 

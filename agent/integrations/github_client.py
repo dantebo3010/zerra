@@ -12,7 +12,7 @@ import urllib.request
 from urllib.parse import quote
 import urllib.error
 from base64 import b64encode
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -235,19 +235,6 @@ class GitHubClient:
                 break
         return None
 
-    def comment_on_commit(
-        self,
-        owner: str,
-        repo: str,
-        commit_sha: str,
-        body: str,
-    ) -> dict[str, Any]:
-        """Add a comment to a specific commit."""
-        return self._post(
-            f"/repos/{owner}/{repo}/commits/{commit_sha}/comments",
-            {"body": body},
-        )
-
     # ── SARIF upload ─────────────────────────────────
 
     def upload_sarif(
@@ -276,35 +263,14 @@ class GitHubClient:
             },
         )
 
-    # ── Webhook verification ─────────────────────────
-
-    @staticmethod
-    def verify_webhook_signature(
-        payload_body: bytes,
-        signature_header: str,
-        webhook_secret: str,
-    ) -> bool:
-        """Verify a GitHub webhook HMAC-SHA256 signature."""
-        import hmac
-        import hashlib
-        if not signature_header.startswith("sha256="):
-            return False
-        expected = hmac.new(
-            webhook_secret.encode("utf-8"),
-            payload_body,
-            hashlib.sha256,
-        ).hexdigest()
-        return hmac.compare_digest(f"sha256={expected}", signature_header)
-
     # ── Convenience: create fix PR ───────────────────
 
     def create_fix_pr(
         self,
         owner: str,
         repo: str,
-        finding_id: str,
+        branch_name: str,
         file_path: str,
-        original_content: str,
         fixed_content: str,
         title: str,
         body: str,
@@ -321,9 +287,6 @@ class GitHubClient:
         base_sha = self.get_latest_commit_sha(owner, repo, base_branch)
 
         # 2. Create fix branch
-        branch_name = f"zerra/fix-{finding_id}"
-        if self.branch_exists(owner, repo, branch_name):
-            branch_name = f"zerra/fix-{finding_id}-{base_sha[:7]}"
         self.create_branch(owner, repo, branch_name, base_sha)
 
         # 3. Get current file SHA
@@ -332,7 +295,7 @@ class GitHubClient:
         # 4. Commit the fix
         self.create_or_update_file(
             owner, repo, file_path, fixed_content,
-            message=f"fix: {title}\n\nAutomated security fix by Zerra\nFinding: {finding_id}",
+            message=f"{title}\n\nAutomated security fix by Zerra",
             branch=branch_name,
             sha=file_sha,
         )

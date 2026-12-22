@@ -8,10 +8,9 @@ import tomllib
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any
 
-from agent.scanner.files import ProjectFiles
+from agent.scanner.files import ProjectFiles, read_source
 
 MAX_MANIFEST_BYTES = 10 * 1024 * 1024
 _EXACT = re.compile(r"\d+(?:\.\d+)*(?:[-+.]?[0-9A-Za-z.+-]+)?")
@@ -226,7 +225,7 @@ def collect_dependencies(project: ProjectFiles) -> tuple[list[Dependency], list[
         try:
             if path.stat().st_size > MAX_MANIFEST_BYTES:
                 raise ValueError("file is too large")
-            for package, version, pinned, ecosystem, *where in parser(Path(path).read_text(encoding="utf-8")):
+            for package, version, pinned, ecosystem, *where in parser(read_source(path)):
                 line, snippet = (where + [None, None])[:2]
                 item = Dependency(package, version, ecosystem, relative, pinned, line, snippet)
                 found.setdefault((ecosystem, package, version, relative), item)

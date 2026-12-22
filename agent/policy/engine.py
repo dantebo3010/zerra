@@ -6,7 +6,7 @@ from fnmatch import fnmatchcase
 from agent.contracts import CallEvent, Identity, IdentityType, Policy, PolicyStatus
 from agent.graph import GraphScoreResult
 
-from .models import PolicyAction, PolicyEvaluation, PolicySimulationResult
+from .models import PolicyAction, PolicyEvaluation
 
 
 def default_policies() -> list[Policy]:
@@ -25,6 +25,8 @@ class PolicyEngine:
         self._policies = list(default_policies() if policies is None else policies)
 
     def add_policy(self, policy: Policy) -> None:
+        """Add a policy, or replace the one with the same ID."""
+        self.remove_policy(policy.id)
         self._policies.append(policy)
 
     def remove_policy(self, policy_id: str) -> bool:
@@ -43,34 +45,6 @@ class PolicyEngine:
     def final_action(self, evaluations: list[PolicyEvaluation]) -> PolicyAction:
         matched = [item.action for item in evaluations if item.matched]
         return PolicyAction.BLOCK if PolicyAction.BLOCK in matched else PolicyAction.STEP_UP if PolicyAction.STEP_UP in matched else PolicyAction.ALLOW
-
-    def simulate(self, events: list[CallEvent], policy: Policy, identities: dict[str, Identity]) -> PolicySimulationResult:
-        """Evaluate one policy against isolated local history; live stores remain untouched."""
-        matches: list[PolicyEvaluation] = []
-        counts = {PolicyAction.ALLOW: 0, PolicyAction.STEP_UP: 0, PolicyAction.BLOCK: 0}
-        history: dict[str, list[CallEvent]] = {}
-        for event in events:
-            identity = identities.get(event.identity_id)
-            if identity is None:
-                counts[PolicyAction.ALLOW] += 1
-                continue
-            graph = None
-            if policy.rule_type == "novel_object_rate":
-                window_seconds = int(policy.parameters.get("window_seconds", 60))
-                prior = [old for old in history.get(event.identity_id, []) if (event.timestamp - old.timestamp).total_seconds() <= window_seconds]
-                objects = {old.object_id for old in prior if old.object_id} | ({event.object_id} if event.object_id else set())
-                graph = GraphScoreResult(0.0, f"{len(objects)} distinct novel objects", [{"fan_out": len(objects)}])
-                history.setdefault(event.identity_id, []).append(event)
-            evaluation = self._evaluate_one(policy, event, identity, 100.0, graph)
-            if evaluation.matched:
-                matches.append(evaluation)
-                counts[evaluation.action] += 1
-            else:
-                counts[PolicyAction.ALLOW] += 1
-        return PolicySimulationResult(policy_id=policy.id, total_events=len(events), matched_events=len(matches),
-                                      would_allow=counts[PolicyAction.ALLOW], would_step_up=counts[PolicyAction.STEP_UP],
-                                      would_block=counts[PolicyAction.BLOCK], matches=matches,
-                                      summary=f"{len(matches)} of {len(events)} events matched {policy.name}")
 
     def _evaluate_one(self, policy: Policy, event: CallEvent, identity: Identity, trust_score: float,
                       graph_result: GraphScoreResult | None) -> PolicyEvaluation:

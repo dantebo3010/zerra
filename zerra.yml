@@ -1,6 +1,6 @@
 # Zerra Security Policy
-# Place this file in the root of any repository monitored by Zerra.
-# It controls what scan results will cause a CI/CD gate to fail.
+# Zerra reads this file from the folder it runs in and applies it to every
+# repository it scans. It decides whether a pull request passes.
 
 version: "1"
 

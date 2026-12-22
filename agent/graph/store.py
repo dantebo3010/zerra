@@ -1,5 +1,6 @@
 """Deterministic in-memory graph-style risk signals, with no external I/O."""
 
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,11 +15,13 @@ class GraphScoreResult:
 
 
 class IntentGraphStore:
+    RECENT_CALLS = 10
+
     def __init__(self) -> None:
-        self._events: dict[str, list[CallEvent]] = {}
+        self._events: dict[str, deque[CallEvent]] = {}
 
     def score(self, event: CallEvent) -> GraphScoreResult:
-        prior = self._events.get(event.identity_id, [])[-10:]
+        prior = self._events.get(event.identity_id, ())
         prior_objects = {item.object_id for item in prior if item.object_id}
         fan_out = len(prior_objects | ({event.object_id} if event.object_id else set()))
         cross_tenant = bool(event.tenant_id and event.home_tenant_id and event.tenant_id != event.home_tenant_id)
@@ -27,4 +30,4 @@ class IntentGraphStore:
         return GraphScoreResult(risk, evidence, [{"fan_out": fan_out}, {"cross_tenant": cross_tenant}])
 
     def record_call(self, event: CallEvent) -> None:
-        self._events.setdefault(event.identity_id, []).append(event)
+        self._events.setdefault(event.identity_id, deque(maxlen=self.RECENT_CALLS)).append(event)

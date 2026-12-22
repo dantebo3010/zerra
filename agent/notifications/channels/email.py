@@ -9,9 +9,8 @@ import logging
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
 
-from agent.scanner.models import Finding, ScanResult, Severity
+from agent.scanner.models import Finding, ScanResult
 
 logger = logging.getLogger(__name__)
 
@@ -150,25 +149,6 @@ class EmailChannel:
         """
 
         subject = f"[Zerra] Security Scan: {grade} — {scan_result.repo_url.split('/')[-1]}"
-        self._send_email(subject, html)
-
-    def send_finding_alert(self, finding: Finding, repo_name: str = "") -> None:
-        """Send a single critical finding alert email."""
-        html = f"""
-        <html>
-        <body style="margin:0;padding:20px;background:#0f172a;font-family:sans-serif;">
-            <div style="max-width:540px;margin:0 auto;background:#1e293b;border-radius:8px;padding:24px;border:1px solid #334155;">
-                <h2 style="color:#f87171;margin:0 0 8px;">⚠️ {finding.severity.value.upper()}: {finding.title}</h2>
-                <p style="color:#94a3b8;margin:0 0 16px;">Repository: {repo_name}</p>
-                <p style="color:#e2e8f0;">{finding.description[:500]}</p>
-                <div style="margin-top:16px;padding:12px;background:#0f172a;border-radius:4px;">
-                    <code style="color:#67e8f9;font-size:13px;">{finding.file_path}:{finding.line_start}</code>
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-        subject = f"[Zerra] 🔴 {finding.severity.value.upper()}: {finding.title}"
         self._send_email(subject, html)
 
     def send_test(self) -> None:

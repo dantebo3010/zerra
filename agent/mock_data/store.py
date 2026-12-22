@@ -51,10 +51,6 @@ class MockDataStore:
             raise KeyError(f"Unknown invoice: {invoice_id}")
         return invoice
 
-    def list_invoices_for_tenant(self, tenant_id: str, decision: DecisionResponse) -> list[Invoice]:
-        self._require_allow(decision)
-        return [invoice for invoice in self._invoices.values() if invoice.tenant_id == tenant_id]
-
     @staticmethod
     def _require_allow(decision: DecisionResponse) -> None:
         if decision.verdict is not Verdict.ALLOW or not decision.allowed:

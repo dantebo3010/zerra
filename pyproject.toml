@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # httpx is used by the FastAPI test client.
-dev = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "httpx>=0.27.0"]
+dev = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "httpx>=0.27.0", "ruff==0.17.8"]
 
 [project.scripts]
 zerra-agent = "agent.__main__:main"
@@ -31,6 +31,10 @@ include = ["agent*"]
 
 [tool.setuptools.package-data]
 "agent.scanner" = ["rules/*.yaml"]
+
+[tool.ruff.lint]
+# Mistakes such as unused imports and unknown names. Style is up to the author.
+select = ["E9", "F"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

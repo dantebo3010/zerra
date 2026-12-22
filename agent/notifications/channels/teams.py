@@ -134,27 +134,6 @@ class TeamsChannel:
 
         self._send(card)
 
-    def send_finding_alert(self, finding: Finding, repo_name: str = "") -> None:
-        """Send a single finding alert."""
-        color = _SEVERITY_COLORS.get(finding.severity, "default")
-
-        card: dict[str, Any] = {
-            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-            "type": "AdaptiveCard",
-            "version": "1.5",
-            "body": [
-                {"type": "TextBlock", "text": f"⚠️ Zerra Security Alert", "weight": "bolder", "size": "large"},
-                {"type": "TextBlock", "text": f"{finding.severity.value.upper()}: {finding.title}", "weight": "bolder", "color": color, "wrap": True},
-                {"type": "TextBlock", "text": finding.description[:400], "wrap": True, "size": "small"},
-                {"type": "FactSet", "facts": [
-                    {"title": "Repository", "value": repo_name or "N/A"},
-                    {"title": "File", "value": f"{finding.file_path}:{finding.line_start}" if finding.file_path else "N/A"},
-                    {"title": "CWE", "value": finding.cwe_id or "N/A"},
-                ]},
-            ],
-        }
-        self._send(card)
-
     def send_test(self) -> None:
         """Send a test notification."""
         card: dict[str, Any] = {

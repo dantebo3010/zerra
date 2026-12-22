@@ -35,8 +35,7 @@ Schema example (`zerra.yml`)::
 from __future__ import annotations
 
 import logging
-import os
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
@@ -98,28 +97,57 @@ class PolicyResult:
         }
 
 
-# ── Suppression helpers ───────────────────────────────────────────────────
+# ── Reading and matching ──────────────────────────────────────────────────
+
+def _problem_in(data: Any) -> str | None:
+    """Say what is wrong with a policy file, or None."""
+    if not isinstance(data, dict):
+        return "the file must contain settings, not a single value or a list"
+    policy = data.get("policy") or {}
+    if not isinstance(policy, dict):
+        return "policy must contain settings"
+    for name in ("block_rules", "suppressions"):
+        entries = data.get(name) or []
+        if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+            return f"{name} must be a list of rules"
+    if str(policy.get("min_grade", "D")).upper() not in _GRADES:
+        return f"min_grade must be one of {', '.join(_GRADES)}"
+    for name in ("max_critical", "max_high", "max_medium"):
+        limit = policy.get(name)
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+            return f"{name} must be a whole number"
+    for entry in data.get("suppressions") or []:
+        if entry.get("expires") and _expiry(entry) is None:
+            return f"expires must be a date such as 2027-01-31, not {entry['expires']}"
+    return None
+
+
+def _expiry(suppression: dict) -> date | None:
+    try:
+        return date.fromisoformat(str(suppression["expires"]))
+    except ValueError:
+        return None
+
+
+def _covers(pattern: str, path: str | None) -> bool:
+    """Whether a file or folder from the policy covers a path."""
+    folder = pattern.rstrip("/")
+    return bool(path) and (path == folder or path.startswith(f"{folder}/"))
+
 
 def _is_suppressed(finding: Finding, suppressions: list[dict]) -> bool:
     """Return True if a finding matches any suppression rule."""
     today = date.today()
     for sup in suppressions:
-        # Check expiry
-        expires = sup.get("expires")
-        if expires:
-            try:
-                exp_date = date.fromisoformat(str(expires))
-                if exp_date < today:
-                    continue  # Suppression expired
-            except ValueError:
-                pass
+        if sup.get("expires"):
+            expires = _expiry(sup)
+            if expires is None or expires < today:
+                continue
 
         rule_match = (not sup.get("rule_id")) or (
             finding.rule_id and sup["rule_id"] in (finding.rule_id or "")
         )
-        path_match = (not sup.get("file_path")) or (
-            finding.file_path and (finding.file_path or "").startswith(sup["file_path"])
-        )
+        path_match = (not sup.get("file_path")) or _covers(sup["file_path"], finding.file_path)
         if rule_match and path_match:
             return True
     return False
@@ -145,6 +173,8 @@ class PolicyEngine:
     def __init__(self, policy_path: str | Path | None = None) -> None:
         self._policy_path = Path(policy_path) if policy_path else None
         self._config: dict[str, Any] = {}
+        # Why the policy file could not be used. Every scan fails until it is fixed.
+        self._problem: str | None = None
         self._load()
 
     def _load(self) -> None:
@@ -156,14 +186,20 @@ class PolicyEngine:
             Path(".zerra.yml"),
         ]
         for path in candidates:
-            if path and path.exists():
+            if path and path.is_file():
                 try:
-                    self._config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-                    logger.info("Loaded policy from %s", path)
+                    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                    problem = _problem_in(data)
+                except (OSError, ValueError, yaml.YAMLError) as error:
+                    data, problem = {}, f"it could not be read ({type(error).__name__})"
+                if problem:
+                    self._config, self._problem = self.DEFAULT_POLICY.copy(), f"{path.name}: {problem}"
+                    logger.warning("The policy file is not valid. %s", self._problem)
                     return
-                except Exception as exc:
-                    logger.warning("Failed to load policy file %s: %s", path, exc)
-        self._config = self.DEFAULT_POLICY.copy()
+                self._config, self._problem = data, None
+                logger.info("Loaded policy from %s", path)
+                return
+        self._config, self._problem = self.DEFAULT_POLICY.copy(), None
         logger.debug("Using default policy (no zerra.yml found)")
 
     def reload(self) -> None:
@@ -173,15 +209,18 @@ class PolicyEngine:
     def evaluate(self, result: ScanResult) -> PolicyResult:
         """Evaluate a ScanResult against the loaded policy."""
         violations: list[PolicyViolation] = []
-        policy = self._config.get("policy", {})
-        block_rules = self._config.get("block_rules", [])
-        suppressions = self._config.get("suppressions", [])
+        if self._problem:
+            violations.append(PolicyViolation(rule="policy_file", message=f"The policy file is not valid. {self._problem}"))
+        # A section can be present but empty.
+        policy = self._config.get("policy") or {}
+        block_rules = self._config.get("block_rules") or []
+        suppressions = self._config.get("suppressions") or []
 
         # Apply suppressions to get effective findings
         effective = [f for f in result.open_findings if not _is_suppressed(f, suppressions)]
 
         # ── Grade check ──────────────────────────────────────────────────
-        min_grade = policy.get("min_grade", "D")
+        min_grade = str(policy.get("min_grade", "D")).upper()
         actual_grade = result.model_copy(update={"findings": effective}).security_score
         if _grade_worse_than(actual_grade, min_grade):
             violations.append(PolicyViolation(
@@ -202,17 +241,17 @@ class PolicyEngine:
                 message=f"Found {medium} MEDIUM findings (max allowed: {max_medium})",
             ))
 
-        max_critical = policy.get("max_critical", 99)
-        max_high = policy.get("max_high", 99)
+        max_critical = policy.get("max_critical")
+        max_high = policy.get("max_high")
 
-        if critical > max_critical:
+        if max_critical is not None and critical > max_critical:
             violations.append(PolicyViolation(
                 rule="max_critical",
                 message=f"Found {critical} CRITICAL findings (max allowed: {max_critical})",
                 severity="error",
             ))
 
-        if high > max_high:
+        if max_high is not None and high > max_high:
             violations.append(PolicyViolation(
                 rule="max_high",
                 message=f"Found {high} HIGH findings (max allowed: {max_high})",
@@ -239,7 +278,7 @@ class PolicyEngine:
             blocked_rule_id = rule.get("rule_id")
 
             for f in effective:
-                if blocked_cwe and f.cwe_id and f.cwe_id.startswith(blocked_cwe):
+                if blocked_cwe and f.cwe_id and f.cwe_id.upper() == str(blocked_cwe).upper():
                     violations.append(PolicyViolation(
                         rule=f"block:{blocked_cwe}",
                         message=f"Blocked finding: {f.title} [{f.cwe_id}] in {f.file_path}:{f.line_start}",

@@ -48,5 +48,4 @@ def store_github_token(body: VaultGithubTokenRequest):
 @router.get("/v1/vault/github-token")
 def get_github_token(repo_url: str):
     """Check if a GitHub token is stored for a repo URL (returns boolean only)."""
-    has_token = vault.has(f"github-token:{repo_url.rstrip('/').lower().replace('https://', '').replace('http://', '')}")
-    return {"repo_url": repo_url, "has_token": has_token}
+    return {"repo_url": repo_url, "has_token": vault.has_github_token(repo_url)}
