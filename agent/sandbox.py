@@ -7,7 +7,6 @@ ZERRA_RUN_TESTS_LOCALLY is set. Neither way passes Zerra's credentials to them. 
 from __future__ import annotations
 
 import json
-import logging
 import os
 import subprocess
 import sys
@@ -16,7 +15,6 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
 TIMEOUT_SECONDS = 300
 _LABEL = "zerra.sandbox=true"
 _DEPS = ".zerra-deps"
@@ -68,17 +66,22 @@ def plan_tests(folder: Path) -> TestPlan | None:
         test_script = scripts.get("test") if isinstance(scripts, dict) else None
         if isinstance(test_script, str) and "no test specified" not in test_script:
             return _node_plan(folder, package)
-    if any((folder / name).is_file() for name in ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")) or next(
-        folder.rglob("test_*.py"), None
-    ):
+    has_python_tests = any(
+        path.is_file() and _DEPS not in path.parts
+        for pattern in ("test_*.py", "*_test.py")
+        for path in folder.rglob(pattern)
+    )
+    if has_python_tests:
+        install = ["pip", "install", "--quiet", "--target", _DEPS, "pytest"]
+        if (folder / "requirements.txt").is_file():
+            install += ["-r", "requirements.txt"]
+        elif (folder / "pyproject.toml").is_file():
+            install.append(".")
         return TestPlan(
-            image=f"python:{sys.version_info.major}.{sys.version_info.minor}-slim",
-            install=["pip", "install", "--target", _DEPS, "pytest"] if (folder / "pyproject.toml").is_file() else None,
-            test=["python", "-m", "pytest", "-q"],
-            env=(("PYTHONPATH", _DEPS),),
+            "python:3.13-slim", install, ["python", "-m", "pytest", "-q", "--tb=short"], (("PYTHONPATH", _DEPS),)
         )
     if (folder / "go.mod").is_file():
-        return TestPlan("golang:1", ["go", "mod", "download"], ["go", "test", "./..."])
+        return TestPlan("golang:1", ["go", "mod", "vendor"], ["go", "test", "-mod=vendor", "./..."])
     if (folder / "Cargo.toml").is_file():
         fetch = ["cargo", "fetch"] + (["--locked"] if (folder / "Cargo.lock").is_file() else [])
         return TestPlan("rust:1-slim", fetch, ["cargo", "test", "--offline"], (("CARGO_HOME", f"{_DEPS}/cargo"),))
@@ -130,17 +133,14 @@ def _node_plan(folder: Path, package: dict) -> TestPlan:
 
 def docker_available() -> bool:
     try:
-        result = subprocess.run(
-            ["docker", "info"], capture_output=True, timeout=15, check=False,
-            env={name: os.environ[name] for name in _SAFE_ENVIRONMENT if name in os.environ},
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+        result = subprocess.run(["docker", "info"], capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
 
 
 def local_tests_allowed() -> bool:
-    return os.environ.get("ZERRA_RUN_TESTS_LOCALLY") == "1"
+    return os.environ.get("ZERRA_RUN_TESTS_LOCALLY", "").strip().lower() in ("1", "true", "yes")
 
 
 def _docker_command(plan: TestPlan, folder: Path, command: list[str], *, network: bool) -> list[str]:
