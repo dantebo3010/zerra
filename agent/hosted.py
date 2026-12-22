@@ -55,7 +55,7 @@ _ID = r"[A-Za-z0-9_-]{1,64}"
 _ALLOWED = [(method, re.compile(path)) for method, path in (
     ("GET", r"/health"),
     ("GET", r"/v1/dashboard/(?:stats|trends)"),
-    ("GET", rf"/v1/scans(?:/{_ID}(?:/sarif|/sbom)?)?"),
+    ("GET", rf"/v1/scans(?:/{_ID}(?:/findings|/sarif|/sbom)?)?"),
     ("GET", r"/v1/findings"),
     ("GET", r"/v1/repos"),
     ("GET", r"/v1/risk-cards"),
@@ -190,14 +190,17 @@ def demo_attack(scenario: str = "attack") -> dict[str, Any]:
 
 
 _seed_lock = threading.Lock()
-_seeded = False
+_seed_again_at = 0.0
 
 
 def _seed() -> None:
-    """Fill the sample dashboard by scanning the sample project once."""
-    global _seeded
+    """Fill the sample dashboard by scanning the sample project.
+
+    One scan is enough, unless the vulnerability database was unreachable.
+    """
+    global _seed_again_at
     with _seed_lock:
-        if _seeded:
+        if time.monotonic() < _seed_again_at:
             return
         folder = Path(tempfile.mkdtemp(prefix="sample-", dir=_scratch))
         try:
@@ -215,12 +218,14 @@ def _seed() -> None:
         get_db().save_repo({"id": "sample", "url": sample.REPOSITORY, "branch": ""})
         get_db().save_scan(result)
 
+        _seed_again_at = time.monotonic() + 60 if result.warnings else float("inf")
+        if risk_cards:
+            return
         engine, _ = create_demo_engine()
         for item in fast_invoice_enumeration():
             decision = engine.evaluate(item.event)
             if decision.risk_card and not decision.allowed:
                 risk_cards.append(decision.risk_card)
-        _seeded = True
 
 
 _recent: defaultdict[str, deque[float]] = defaultdict(deque)

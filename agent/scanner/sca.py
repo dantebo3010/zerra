@@ -40,7 +40,7 @@ def _request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]
         headers={"Content-Type": "application/json", "User-Agent": "zerra-scanner"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=8) as response:
             return json.loads(response.read(_MAX_RESPONSE))
     except (OSError, ValueError) as error:
         raise OSVUnavailable(str(error)) from error
