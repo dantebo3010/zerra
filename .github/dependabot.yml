@@ -35,7 +35,7 @@ updates:
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: pip
-    directory: /agent
+    directory: /
     schedule:
       interval: monthly
     open-pull-requests-limit: 1

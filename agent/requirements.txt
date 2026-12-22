@@ -1,8 +1,0 @@
-# Python 3.11 or newer
-fastapi>=0.142.2
-uvicorn[standard]>=0.30.0
-pydantic>=2.7.0
-PyYAML>=6.0.3
-pathspec>=1.0.0        # .zerraignore
-cryptography>=50.0.2   # encrypted vault, GitHub App sign-in
-keyring>=25.7.0        # system keychain

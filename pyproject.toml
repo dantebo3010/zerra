@@ -1,0 +1,40 @@
+[project]
+name = "zerra"
+version = "0.3.0"
+description = "Security scanner that finds problems in your code and opens pull requests to fix them"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.142.2",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.7.0",
+    "PyYAML>=6.0.3",
+    "pathspec>=1.0.0",
+    "cryptography>=50.0.2",
+    "keyring>=25.7.0",
+]
+
+[project.optional-dependencies]
+# httpx is used by the FastAPI test client.
+dev = ["pytest==9.1.1", "pytest-asyncio==1.4.0", "httpx>=0.27.0"]
+
+[project.scripts]
+zerra-agent = "agent.__main__:main"
+
+[project.urls]
+Homepage = "https://zerra-dev.vercel.app"
+Source = "https://github.com/sjsreehari/zerra"
+
+[tool.setuptools.packages.find]
+include = ["agent*"]
+
+[tool.setuptools.package-data]
+"agent.scanner" = ["rules/*.yaml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["agent"]
+asyncio_mode = "auto"
+addopts = '-m "not network"'
+markers = ["network: talks to a public service"]

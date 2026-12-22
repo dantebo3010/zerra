@@ -10,10 +10,10 @@ RUN apt-get update \
     && install -d -o zerra /data
 
 WORKDIR /app
-COPY agent/requirements.txt agent/requirements.txt
-RUN pip install --no-cache-dir -r agent/requirements.txt
+COPY pyproject.toml README.md ./
 COPY agent agent
-COPY zerra.yml .
+COPY zerra.yml ./
+RUN pip install --no-cache-dir --editable .
 
 ENV PYTHONUNBUFFERED=1 \
     ZERRA_DB_PATH=/data/zerra.db \

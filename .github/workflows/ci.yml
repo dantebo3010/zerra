@@ -28,8 +28,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: agent/requirements*.txt
-      - run: pip install -r agent/requirements-dev.txt
+          cache-dependency-path: pyproject.toml
+      - run: pip install --editable ".[dev]"
       - run: python -m pytest --tb=short
 
   node:
