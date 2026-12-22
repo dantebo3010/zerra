@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import secrets
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -88,6 +89,7 @@ _SALT_FILE = Path(os.environ.get(
 ))
 
 
+@lru_cache(maxsize=4)
 def _derive_key(master: bytes, salt: bytes) -> bytes:
     """Derive a 256-bit AES key using scrypt (as documented in the README)."""
     import hashlib
