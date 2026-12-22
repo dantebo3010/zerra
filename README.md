@@ -1,185 +1,104 @@
-<div align="center">
+<p align="center"><img src="docs/logo.png" alt="Zerra" width="640"></p>
 
-<img src="docs/images/Minimal%20Zerra%20Eclipse%20Logo%20(1).png" alt="Zerra Banner" width="100%" style="border-radius: 12px; margin-bottom: 24px;" />
+Zerra finds security problems in your code, suggests fixes and opens pull requests. It runs on your own machine.
 
-# Zerra: Local-First Blue-Team Security Scanner & Auto-PR Bot
+**[Try it in your browser](https://zerra-dev.vercel.app)** with your own code or any public GitHub repository. There is nothing to install.
 
-**A local-first application security scanner running on your own workstation. It scans your repos for vulnerabilities and secrets, validates fixes in isolated sandboxes, and opens GitHub Pull Requests directly from your machine.**
+[![CI](https://github.com/sjsreehari/zerra/actions/workflows/ci.yml/badge.svg)](https://github.com/sjsreehari/zerra/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/sjsreehari/zerra/ci.yml?style=flat-square&color=6366f1&label=CI&logo=githubactions&logoColor=white)](https://github.com/sjsreehari/zerra/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-GPL--3.0-6366f1?style=flat-square&logo=gnu&logoColor=white)](LICENSE)
-[![Docker](https://img.shields.io/badge/docker-ready-6366f1?style=flat-square&logo=docker&logoColor=white)](compose.yaml)
-[![Python](https://img.shields.io/badge/python-3.11%2B-6366f1?style=flat-square&logo=python&logoColor=white)](https://python.org)
-[![Node](https://img.shields.io/badge/node-18%2B-6366f1?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
-[![Issues](https://img.shields.io/github/issues/sjsreehari/zerra?style=flat-square&color=6366f1&logo=github&logoColor=white)](https://github.com/sjsreehari/zerra/issues)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-6366f1.svg?style=flat-square&logo=github&logoColor=white)](CONTRIBUTING.md)
+## What it does
 
-*Local-first · Offline-capable · Non-destructive Git worktrees · Zero telemetry*
+- **Scans code** in Python, JavaScript, TypeScript, Go, Java, PHP and Rust, plus Dockerfiles, shell scripts and configuration files.
+- **Finds secrets** such as cloud keys, tokens and private keys.
+- **Checks dependencies** against the [OSV](https://osv.dev) vulnerability database and exports a list of them (CycloneDX SBOM).
+- **Opens pull requests** with a fix. The fix is made in a separate Git worktree, so your working copy is not touched. If Docker is available, your tests run in a container first.
+- **Reviews pull requests** through a GitHub webhook, with a comment and a commit status.
+- **Tests a running API** for missing logins, exposed records and database errors. Every result comes with a request that proves it.
+- **Watches API traffic** for one account reading many records, and blocks it.
 
-</div>
+## Quick start
 
----
+### Scan once
 
-## What is Zerra?
+You need Python 3.11 or later and Git.
 
-**Zerra** is an open-source, local-first blue-team security platform. It provides a lightweight web dashboard and command-line interface that allows software engineers to audit their source code for security vulnerabilities, test automated fixes in disposable sandboxes, and push verified security pull requests to GitHub.
-
-Unlike cloud SaaS security platforms that ingest your proprietary source code onto third-party servers:
-- **Your code stays on your machine.** Scans and Git operations execute entirely locally.
-- **Non-destructive Git automation.** Fixes are applied and tested inside temporary **`git worktree`** directories. Your live working tree is never modified or reset.
-- **Hardware-backed secrets.** Tokens and keys are stored in your operating system's native keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service) with an authenticated AES-256-GCM (`scrypt` KDF) fallback.
-
----
-
-## Core Capabilities
-
-### 1. Multi-Engine Security Scanning
-- **Static Analysis (SAST):** AST pattern scanning and Semgrep integration detecting SQL injection, command execution, path traversal, unsafe deserialization, and dangerous redirects.
-- **High-Entropy Secret Detection:** Detects leaked AWS credentials, GitHub tokens, private keys, database connection strings, and generic secrets using Shannon entropy and regex signatures.
-- **Dependency Audit (SCA):** Scans `requirements.txt`, `package.json`, and dependency locks for known CVEs via the Open Source Vulnerabilities (OSV) database.
-
-### 2. Isolated Fix Synthesis & Testing
-- **Non-Destructive Git Worktrees:** Fixes are prepared in isolated `git worktree` checkouts. Zerra never runs destructive `git reset --hard` or `git clean` in your workspace.
-- **Flexible Fix Backends:** Generates patches using local **Ollama** models (100% private/offline), deterministic pattern replacements, or optional cloud LLMs (Anthropic Claude, OpenAI).
-- **Ephemeral Docker Sandboxes:** Verifies that fixes compile and pass project tests inside disposable Docker containers with writable overlays.
-- **Zero Force-Push Policy:** Branches are created with explicit commit history and pushed cleanly; Zerra never force-pushes or commits directly to `main`.
-
-### 3. Developer Experience
-- **Interactive Dashboard:** Modern Next.js interface on `http://localhost:3000` to review findings, browse SARIF reports, and trigger one-click fix PRs.
-- **Zerra CLI:** Terminal companion for developers (`zerra scan`, `zerra doctor`, `zerra vault`).
-
----
-
-## Architecture
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                        Local Machine (Your Device)                     │
-│                                                                        │
-│   ┌────────────────────────┐          ┌───────────────────────────┐    │
-│   │   Next.js Dashboard    │          │    OS Credential Vault    │    │
-│   │ (http://localhost:3000)│          │ (OS Keychain/AES-256-GCM) │    │
-│   └───────────┬────────────┘          └─────────────┬─────────────┘    │
-│               │ API Calls                           │ Credentials      │
-│               ▼                                     ▼                  │
-│   ┌───────────────────────────────────────────────────────────────┐    │
-│   │               Zerra Core Agent (FastAPI on :8000)             │    │
-│   │                                                               │    │
-│   │  • SAST / SCA / Secret Scanner                                │    │
-│   │  • Fix Synthesizer (Ollama local / Claude / GPT / Templates)  │    │
-│   │  • Safe Git Worktree Engine                                   │    │
-│   │  • Ephemeral Docker Sandbox Runner                            │    │
-│   └───────────────────────────┬───────────────────────────────────┘    │
-│                               │                                        │
-│                               ▼                                        │
-│   ┌───────────────────────────────────────────────────────────────┐    │
-│   │              Isolated Git Worktree (Temporary)                │    │
-│   │  • Branch: zerra/fix-<id> (Developer working tree untouched)  │    │
-│   │  • Run project verification tests                             │    │
-│   │  • Commit verified security patch                             │    │
-│   └───────────────────────────┬───────────────────────────────────┘    │
-└───────────────────────────────┼────────────────────────────────────────┘
-                                │ Push Branch & Open PR (via GitHub API)
-                                ▼
-                   ┌──────────────────────────┐
-                   │    GitHub Repository     │
-                   │ (Pull Request for Review)│
-                   └──────────────────────────┘
+```sh
+pip install git+https://github.com/sjsreehari/zerra
+zerra-agent scan .
 ```
 
----
+To fail a build when a problem is serious, and to save a report that GitHub can show:
 
-## Quickstart
+```sh
+zerra-agent scan . --fail-on high --format sarif --output zerra.sarif
+```
 
-### Method 1: Docker Compose (Recommended)
+### Run the dashboard
 
-Start the agent and dashboard in two commands:
+You need Docker and Git.
 
-```bash
-# 1. Clone repository
-git clone https://github.com/sjsreehari/zerra.git
+```sh
+git clone https://github.com/sjsreehari/zerra
 cd zerra
-
-# 2. Start the stack
-docker compose up -d
-
-# 3. Open dashboard
-# Browse to: http://localhost:3000
+docker compose up --detach --build --wait
 ```
 
-To configure optional GitHub token or AI fix backends, copy `.env.example` to `.env` and fill in your desired settings.
+Then open <http://localhost:3000/dashboard>. To stop it and keep your data, run `docker compose stop`.
 
----
+`install.sh` (macOS and Linux) and `install.ps1` (Windows) do the same in one step. They install to `.zerra` in your home folder.
 
-### Method 2: Native Local Development
+### Command line for the dashboard
 
-Run the services natively on your workstation without Docker:
+The `zerra` command sends scans to the running dashboard and manages stored credentials. You need Node.js 22 or later.
 
-```bash
-# Terminal 1: Python Agent (scanner & PR engine)
-cd agent
-python -m venv venv
-# Windows: .\venv\Scripts\Activate.ps1 | macOS/Linux: source venv/bin/activate
-pip install -r requirements.txt
-python -m uvicorn api:app --reload --port 8000
-
-# Terminal 2: Next.js Dashboard
-cd frontend
-npm install
-npm run dev
-
-# Open http://localhost:3000 in your browser
+```sh
+cd cli
+npm ci && npm run build && npm link
+zerra doctor
+zerra scan .
 ```
 
----
+## Configuration
 
-### Method 3: Using the Zerra CLI
+### Settings
 
-Scan any directory directly from your terminal:
+Every setting is optional. Copy [.env.example](.env.example) to `.env`, edit it, and start Zerra again.
 
-```bash
-# From the repo root
-npm install
-npm run build -w cli
+| To do this | Set |
+| --- | --- |
+| Open pull requests | `GITHUB_TOKEN`, or save a token on the dashboard's settings page |
+| Review pull requests | `GITHUB_WEBHOOK_SECRET` |
+| Get AI fixes from a model on your machine | `OLLAMA_BASE_URL` |
+| Get AI fixes from a cloud provider | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` |
+| Get notified | `ZERRA_SLACK_WEBHOOK_URL`, `ZERRA_DISCORD_WEBHOOK_URL`, `ZERRA_TEAMS_WEBHOOK_URL` or the `ZERRA_SMTP_` settings |
 
-# Run health check
-node cli/dist/index.js doctor
+A fine-grained GitHub token needs read and write access to contents, pull requests, issues and commit statuses.
 
-# Scan a repository
-node cli/dist/index.js scan /path/to/project
-```
+To review pull requests, add a webhook to your repository for pull request events. Use the address `https://<your server>/v1/webhooks/github`, the content type `application/json` and the same secret.
 
----
+### Rules for passing a scan
 
-## Security Model: Credential Protection
+[zerra.yml](zerra.yml) sets the lowest grade and the number of problems you accept. It can also block a class of problem or accept a known one until a date.
 
-1. **Least-Privilege GitHub Access:**
-   - **Recommended:** Fine-grained Personal Access Tokens (PATs) scoped strictly to target repositories with minimal permissions (`Contents: Read & Write`, `Pull Requests: Read & Write`, `Issues: Read & Write`).
-2. **Local Credential Storage:**
-   - **Primary:** Operating System Keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service).
-   - **Fallback:** AES-256-GCM encryption with keys derived via `scrypt` (salt + IV + 128-bit authentication tag), saved to a file restricted to user-only permissions (`0o600`).
-   - **Zero telemetry:** Credentials are never transmitted to external analytics endpoints.
-3. **Data Privacy Notice:**
-   - If using cloud LLM backends (Anthropic Claude, OpenAI), the vulnerable code snippet is sent to the respective API provider. To run 100% offline and keep all code local, set `OLLAMA_BASE_URL` to your local Ollama instance.
+### Files to skip
 
----
+List them in `.zerraignore`, which uses the same format as `.gitignore`.
 
-## Contributing
+## Privacy
 
-We welcome contributions! Whether you are adding new AST security rules, improving test sandboxes, or polishing the dashboard:
+- Your code stays on your machine unless you ask for an AI fix from a cloud provider. That sends the code around the problem to the provider you set up.
+- The dependency check sends package names and versions to OSV. Turn it off with `--offline`.
+- Credentials go into your system's keychain, or into a file encrypted with AES-256-GCM.
+- The API has no login, so it only accepts connections from your own machine. Put a login in front of it before you open it to a network.
+- The website's demo scans what you send it on a server and does not keep it.
 
-1. Read our [CONTRIBUTING.md](CONTRIBUTING.md) guide.
-2. Adhere to our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-3. Check out issues tagged [`good first issue`](https://github.com/sjsreehari/zerra/labels/good%20first%20issue) or [`help wanted`](https://github.com/sjsreehari/zerra/labels/help%20wanted).
+## Help and contributing
 
----
+Read [CONTRIBUTING.md](CONTRIBUTING.md) to set up the project, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) to see how it fits together. Issues marked [good first issue](https://github.com/sjsreehari/zerra/labels/good%20first%20issue) are a good place to start.
 
-## Security & Responsible Disclosure
-
-If you discover a security vulnerability in Zerra, please do not file a public issue. Follow our responsible disclosure process detailed in [SECURITY.md](SECURITY.md) or email **isrosreehari@gmail.com**.
-
----
+Report security problems in Zerra privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-Zerra is distributed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE) for details.
+[Apache License 2.0](LICENSE)

@@ -1,12 +1,12 @@
 """LLM-powered fix generator for Zerra.
 
 Extends the pattern-based fix_generator.py with AI-assisted patch generation.
-Supports Ollama (local), Anthropic Claude, and OpenAI GPT backends.
+Supports Ollama (local), Anthropic, and OpenAI GPT backends.
 
 Priority order:
 1. Pattern-based fix (agent/integrations/fix_generator.py) — instant, no API call
 2. Ollama local model (OLLAMA_BASE_URL set) — private, offline-capable
-3. Anthropic Claude (ANTHROPIC_API_KEY set) — cloud, high quality
+3. Anthropic (ANTHROPIC_API_KEY set) — cloud, high quality
 4. OpenAI GPT (OPENAI_API_KEY set) — cloud, fallback
 
 Usage::
@@ -108,7 +108,7 @@ def _ollama_fix(prompt: str) -> Optional[tuple[str, str]]:
 # ── Anthropic backend ─────────────────────────────────────────────────────
 
 def _anthropic_fix(prompt: str) -> Optional[tuple[str, str]]:
-    """Call Anthropic Claude API. Returns (fixed_code, explanation) or None."""
+    """Call Anthropic API. Returns (fixed_code, explanation) or None."""
     api_key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not api_key:
         return None
@@ -206,7 +206,7 @@ async def generate_fix_with_llm(
     Strategy:
     1. Try fast pattern-based fix first (no latency, no API cost).
     2. Fall back to local Ollama model if available.
-    3. Fall back to Anthropic Claude if ANTHROPIC_API_KEY is set.
+    3. Fall back to Anthropic if ANTHROPIC_API_KEY is set.
     4. Fall back to OpenAI GPT if OPENAI_API_KEY is set.
     5. Return None if all strategies fail.
     """

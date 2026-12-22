@@ -51,4 +51,5 @@ reference/
 *.egg-info/
 build/
 # Written by "next dev"
-CLAUDE.md
+/frontend/*.md
+!/frontend/AGENTS.md
