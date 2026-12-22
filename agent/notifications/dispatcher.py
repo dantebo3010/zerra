@@ -63,7 +63,7 @@ class NotificationConfig:
         return cls(
             discord_webhook_url=os.environ.get("ZERRA_DISCORD_WEBHOOK_URL"),
             email_smtp_host=os.environ.get("ZERRA_SMTP_HOST"),
-            email_smtp_port=int(os.environ.get("ZERRA_SMTP_PORT", "587")),
+            email_smtp_port=int((os.environ.get("ZERRA_SMTP_PORT") or "587")),
             email_smtp_user=os.environ.get("ZERRA_SMTP_USER"),
             email_smtp_password=os.environ.get("ZERRA_SMTP_PASSWORD"),
             email_from=os.environ.get("ZERRA_EMAIL_FROM"),
@@ -73,7 +73,7 @@ class NotificationConfig:
             whatsapp_phone_number=os.environ.get("ZERRA_WHATSAPP_PHONE"),
             teams_webhook_url=os.environ.get("ZERRA_TEAMS_WEBHOOK_URL"),
             slack_webhook_url=os.environ.get("ZERRA_SLACK_WEBHOOK_URL") or os.environ.get("SLACK_WEBHOOK_URL"),
-            min_severity_slack=Severity(os.environ.get("ZERRA_SLACK_MIN_SEVERITY", "high").lower()),
+            min_severity_slack=Severity((os.environ.get("ZERRA_SLACK_MIN_SEVERITY") or "high").lower()),
         )
 
 

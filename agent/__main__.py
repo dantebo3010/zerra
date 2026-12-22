@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     serving.set_defaults(run=serve)
 
     arguments = parser.parse_args(argv)
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "warning").upper(), stream=sys.stderr)
+    logging.basicConfig(level=(os.environ.get("LOG_LEVEL") or "warning").upper(), stream=sys.stderr)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     return arguments.run(arguments)

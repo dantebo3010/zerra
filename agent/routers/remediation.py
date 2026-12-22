@@ -175,7 +175,7 @@ async def generate_llm_fix(finding_id: str, body: LLMFixRequest | None = None):
 @router.get("/v1/llm/backends")
 def llm_backends_status():
     """Report which language model backends are configured."""
-    ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+    ollama_url = (os.environ.get("OLLAMA_BASE_URL") or "http://localhost:11434")
     try:
         with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=2):
             ollama_ok = True
@@ -185,7 +185,7 @@ def llm_backends_status():
     has_openai = bool(os.environ.get("OPENAI_API_KEY"))
     return {"backends": [
         {"name": "ollama", "configured": True, "available": ollama_ok,
-         "model": os.environ.get("OLLAMA_MODEL", "llama3.2")},
+         "model": (os.environ.get("OLLAMA_MODEL") or "llama3.2")},
         {"name": "anthropic", "configured": has_anthropic, "available": has_anthropic,
          "model": os.environ.get("ANTHROPIC_MODEL")},
         {"name": "openai", "configured": has_openai, "available": has_openai,
