@@ -137,7 +137,7 @@ rules:
     title: "Sensitive Data in console.log"
     description: "Logging sensitive data (passwords, tokens, keys) to console in production."
     severity: medium
-    pattern: 'console\.\s*log\s*\(.*(?:password|token|secret|key|credential|auth)'
+    pattern: 'console\.\s*log\s*\(.*(?:password|passwd|token|secret|api_?key|private_?key|credential)'
     languages: [javascript, typescript]
     cwe_id: "CWE-532"
     fix_hint: "Remove sensitive data from console logs. Use a proper logging framework with redaction."

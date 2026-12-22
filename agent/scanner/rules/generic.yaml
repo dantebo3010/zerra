@@ -29,7 +29,7 @@ rules:
     title: "Password in YAML Config"
     description: "A password appears to be hardcoded in a YAML configuration file."
     severity: high
-    pattern: '(?:password|passwd|secret|api_key|apikey):\s*["\x27]?[^\s#"{][^\s#"]+["\x27]?'
+    pattern: '(?:password|passwd|secret|api_key|apikey):\s*["\x27]?(?![$!*&<%|>])[^\s#"\x27{][^\s#"\x27]+["\x27]?'
     languages: [yaml]
     cwe_id: "CWE-798"
     fix_hint: "Use environment variable references or a secrets manager."

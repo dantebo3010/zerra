@@ -4,7 +4,7 @@ rules:
     title: "SQL Injection via f-string"
     description: "SQL query constructed using an f-string with user-controlled input. Use parameterized queries instead."
     severity: critical
-    pattern: '(?:execute|executemany|cursor\.execute)\s*\(\s*f["\x27]'
+    pattern: '(?:execute|executemany)\s*\(\s*f(?:["\x27]{3}|["\x27].*\{(?!(?-i:_?[A-Z][A-Z0-9_]*)\}))'
     languages: [python]
     cwe_id: "CWE-89"
     owasp_category: "A03:2021 Injection"
@@ -120,7 +120,7 @@ rules:
     title: "Path Traversal"
     description: "File path constructed from user input without sanitization. May allow reading arbitrary files."
     severity: high
-    pattern: 'open\s*\(\s*(?:f["\x27]|.*\+|.*\.format|.*%\s*\()'
+    pattern: '(?<!\w)open\s*\(\s*(?:f["\x27]|.*\+|.*\.format|.*%\s*\()'
     languages: [python]
     cwe_id: "CWE-22"
     owasp_category: "A01:2021 Broken Access Control"
@@ -132,7 +132,7 @@ rules:
     title: "Hardcoded Password"
     description: "Password appears to be hardcoded in source code."
     severity: high
-    pattern: '(?:password|passwd|pwd|secret)\s*=\s*["\x27][^"\x27]{4,}["\x27]'
+    pattern: '(?:password|passwd|pwd|secret)\s*=\s*["\x27](?!(?:password|passwd|pwd|secret)["\x27])[^"\x27]{4,}["\x27]'
     languages: [python]
     cwe_id: "CWE-798"
     fix_hint: "Store secrets in environment variables or a secrets manager."

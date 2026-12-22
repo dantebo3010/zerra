@@ -79,6 +79,24 @@ def test_javascript_command_injection(tmp_path, name, line, found):
     assert ("zerra/js/command-injection-exec" in rules) is found
 
 
+@pytest.mark.parametrize(("name", "line", "rule", "found"), [
+    ("a.yaml", "password: hunter2secret", "generic/yaml-password", True),
+    ("a.yaml", "password: ${{ secrets.TOKEN }}", "generic/yaml-password", False),
+    ("a.yaml", 'password: "${DB_PASSWORD}"', "generic/yaml-password", False),
+    ("a.py", 'secret = "hunter2secret"', "python/hardcoded-password", True),
+    ("a.py", 'SECRET = "secret"', "python/hardcoded-password", False),
+    ("a.py", 'open(f"/data/{name}")', "python/path-traversal", True),
+    ("a.py", 'urlopen(f"{base}/health")', "python/path-traversal", False),
+    ("a.py", """db.execute(f"SELECT * FROM t WHERE id = '{value}'")""", "python/sql-injection-fstring", True),
+    ("a.py", 'db.execute(f"SELECT * FROM t WHERE id IN ({_LATEST})")', "python/sql-injection-fstring", False),
+    ("a.js", 'console.log("token", token);', "js/console-log-sensitive", True),
+    ("a.js", 'console.log(keys.join(","));', "js/console-log-sensitive", False),
+])
+def test_rules_tell_risky_code_from_its_safe_form(tmp_path, name, line, rule, found):
+    rules = [f.rule_id for f in scan(write(tmp_path, {name: line + "\n"})).findings]
+    assert (f"zerra/{rule}" in rules) is found
+
+
 @pytest.mark.parametrize(("line", "found"), [
     ("RUN curl https://example.com/setup.sh | sh", True),
     ("RUN curl https://example.com/file | sha256sum", False),

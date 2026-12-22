@@ -1,8 +1,6 @@
 # Zerra Security Policy
 # Place this file in the root of any repository monitored by Zerra.
 # It controls what scan results will cause a CI/CD gate to fail.
-#
-# Documentation: https://github.com/sjsreehari/zerra/docs/policy.md
 
 version: "1"
 
@@ -32,9 +30,7 @@ block_rules:
 # Suppression rules — known false positives or accepted risks
 # Each suppression can target a rule_id, file_path, or both.
 # Add `expires: "YYYY-MM-DD"` to auto-remove after a date.
-suppressions: []
-  # Example:
-  # - rule_id: "high-entropy"
-  #   file_path: "tests/fixtures/"
-  #   reason: "Test fixtures intentionally contain high-entropy strings"
-  #   expires: "2027-06-01"
+suppressions:
+  - rule_id: "zerra/python/sql-injection-fstring"
+    file_path: "agent/db/database.py"
+    reason: "Only table, column and condition names written in that file are inserted. Values are parameters."
