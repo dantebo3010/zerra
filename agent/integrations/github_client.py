@@ -12,7 +12,7 @@ import urllib.request
 from urllib.parse import quote
 import urllib.error
 from base64 import b64encode
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -235,19 +235,6 @@ class GitHubClient:
                 break
         return None
 
-    def comment_on_commit(
-        self,
-        owner: str,
-        repo: str,
-        commit_sha: str,
-        body: str,
-    ) -> dict[str, Any]:
-        """Add a comment to a specific commit."""
-        return self._post(
-            f"/repos/{owner}/{repo}/commits/{commit_sha}/comments",
-            {"body": body},
-        )
-
     # ── SARIF upload ─────────────────────────────────
 
     def upload_sarif(
@@ -275,26 +262,6 @@ class GitHubClient:
                 "tool_name": "Zerra Security Scanner",
             },
         )
-
-    # ── Webhook verification ─────────────────────────
-
-    @staticmethod
-    def verify_webhook_signature(
-        payload_body: bytes,
-        signature_header: str,
-        webhook_secret: str,
-    ) -> bool:
-        """Verify a GitHub webhook HMAC-SHA256 signature."""
-        import hmac
-        import hashlib
-        if not signature_header.startswith("sha256="):
-            return False
-        expected = hmac.new(
-            webhook_secret.encode("utf-8"),
-            payload_body,
-            hashlib.sha256,
-        ).hexdigest()
-        return hmac.compare_digest(f"sha256={expected}", signature_header)
 
     # ── Convenience: create fix PR ───────────────────
 

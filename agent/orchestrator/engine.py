@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from agent.contracts import (CallEvent, DecisionResponse, IdentityType, TrustZone,
+from agent.contracts import (CallEvent, DecisionResponse, TrustZone,
                              Verdict)
 from agent.graph import IntentGraphStore
 from agent.identity import IdentityRegistry

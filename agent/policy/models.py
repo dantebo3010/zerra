@@ -19,14 +19,3 @@ class PolicyEvaluation(BaseModel):
     reason: str
     evidence: dict[str, Any] = Field(default_factory=dict)
     evaluated_at: datetime
-
-
-class PolicySimulationResult(BaseModel):
-    policy_id: str
-    total_events: int
-    matched_events: int
-    would_allow: int
-    would_step_up: int
-    would_block: int
-    matches: list[PolicyEvaluation]
-    summary: str

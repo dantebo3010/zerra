@@ -2,19 +2,6 @@
 
 Verifies the HMAC-SHA256 signature on incoming GitHub webhook payloads.
 Requires GITHUB_WEBHOOK_SECRET environment variable to be set.
-
-Usage (FastAPI)::
-
-    from agent.webhook_security import verify_github_signature
-
-    @app.post("/v1/webhooks/github")
-    async def github_webhook(
-        request: Request,
-        x_hub_signature_256: str | None = Header(default=None),
-    ):
-        body = await request.body()
-        verify_github_signature(body, x_hub_signature_256)
-        ...
 """
 
 from __future__ import annotations
@@ -25,7 +12,7 @@ import logging
 import os
 from typing import Optional
 
-from fastapi import Header, HTTPException, Request
+from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -98,28 +85,3 @@ def verify_github_signature(
         )
 
     logger.debug("Webhook signature verified OK")
-
-
-async def extract_github_event(
-    request: Request,
-    x_github_event: Optional[str] = Header(default=None),
-    x_hub_signature_256: Optional[str] = Header(default=None),
-) -> tuple[str, bytes, dict]:
-    """FastAPI dependency: reads body, verifies signature, parses JSON.
-
-    Returns (event_type, raw_body, parsed_json).
-    """
-    import json as _json
-
-    body = await request.body()
-
-    # Allow relaxed verification in local dev (no secret set)
-    verify_github_signature(body, x_hub_signature_256, strict=False)
-
-    try:
-        payload = _json.loads(body)
-    except _json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="Invalid JSON in webhook body")
-
-    event_type = x_github_event or "push"
-    return event_type, body, payload

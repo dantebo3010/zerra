@@ -104,35 +104,6 @@ class DiscordChannel:
             "embeds": [embed],
         })
 
-    def send_finding_alert(self, finding: Finding, repo_name: str = "") -> None:
-        """Send a single finding alert."""
-        emoji = _SEVERITY_EMOJI.get(finding.severity, "❓")
-        color = _SEVERITY_COLORS.get(finding.severity, 0x6B7280)
-
-        embed: dict[str, Any] = {
-            "title": f"{emoji} {finding.title}",
-            "description": finding.description[:500],
-            "color": color,
-            "fields": [
-                {"name": "Severity", "value": finding.severity.value.upper(), "inline": True},
-                {"name": "CWE", "value": finding.cwe_id or "N/A", "inline": True},
-                {"name": "File", "value": f"`{finding.file_path}:{finding.line_start}`" if finding.file_path else "N/A", "inline": True},
-            ],
-            "footer": {"text": f"Zerra • {repo_name}" if repo_name else "Zerra Security Scanner"},
-        }
-
-        if finding.code_snippet:
-            embed["fields"].append({
-                "name": "Code",
-                "value": f"```\n{finding.code_snippet[:200]}\n```",
-                "inline": False,
-            })
-
-        self._send({
-            "username": "Zerra Security",
-            "embeds": [embed],
-        })
-
     def send_test(self) -> None:
         """Send a test notification."""
         self._send({

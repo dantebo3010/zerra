@@ -11,10 +11,9 @@ import re
 import threading
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 
-from agent.scanner.files import ProjectFiles, collect_files, read_source
+from agent.scanner.files import ProjectFiles, read_source
 from agent.scanner.manifests import Dependency, collect_dependencies
 from agent.scanner.models import Finding, Severity, VulnerabilityType
 
@@ -254,8 +253,3 @@ def scan_dependencies(project: ProjectFiles) -> tuple[list[Finding], list[Depend
             finding.is_reachable = (item.ecosystem, item.name) in used
         findings.append(finding)
     return findings, dependencies, warnings
-
-
-def scan_manifests(repo_path: str | Path, excluded_dirs: list[str] | None = None) -> list[Finding]:
-    """Scan every manifest in a folder for known vulnerabilities."""
-    return scan_dependencies(collect_files(repo_path, excluded_dirs))[0]

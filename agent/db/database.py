@@ -218,11 +218,6 @@ class ZerraDatabase:
             row = conn.execute("SELECT * FROM repositories WHERE id = ?", (repo_id,)).fetchone()
             return dict(row) if row else None
 
-    def get_repo_by_url(self, url: str) -> Optional[dict[str, Any]]:
-        with self._get_conn() as conn:
-            row = conn.execute("SELECT * FROM repositories WHERE url = ?", (url,)).fetchone()
-            return dict(row) if row else None
-
     def list_repos(self) -> list[dict[str, Any]]:
         with self._get_conn() as conn:
             rows = conn.execute("SELECT * FROM repositories ORDER BY created_at DESC").fetchall()
@@ -232,14 +227,6 @@ class ZerraDatabase:
         with self._get_conn() as conn:
             cursor = conn.execute("DELETE FROM repositories WHERE id = ?", (repo_id,))
             return cursor.rowcount > 0
-
-    def update_repo_last_scan(self, repo_id: str, scan_id: str) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        with self._get_conn() as conn:
-            conn.execute(
-                "UPDATE repositories SET last_scan_id = ?, updated_at = ? WHERE id = ?",
-                (scan_id, now, repo_id),
-            )
 
     # ──────────────────────────────────────────────────────────
     # Scans

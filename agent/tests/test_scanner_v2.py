@@ -1,17 +1,13 @@
 """Comprehensive test suite for Zerra v2 Scanner, Integrations, Notifications, and Database."""
 
-import os
 import sqlite3
-import tempfile
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import uuid4
 
-import pytest
 
-from agent.scanner.models import Finding, Severity, VulnerabilityType, ScanConfig, ScanMode
+from agent.scanner.models import ScanConfig, ScanMode
 from agent.scanner.languages import detect_languages
-from agent.scanner.secrets import scan_file_for_secrets, scan_directory_for_secrets
+from agent.scanner.secrets import scan_file_for_secrets
 from agent.scanner.sast import scan_directory_with_rules, load_all_rules
 from agent.scanner.repo_scanner import RepoScanner
 from agent.integrations.fix_generator import generate_fix

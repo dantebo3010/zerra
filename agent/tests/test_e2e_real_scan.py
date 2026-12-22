@@ -15,9 +15,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import textwrap
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -225,7 +223,7 @@ def test_scan_folder_returns_security_grade(vulnerable_project, client):
 def test_fix_generator_patches_sql_injection(vulnerable_project):
     """Fix generator must produce a patch for SQL injection findings."""
     from agent.scanner.models import (
-        Finding, FindingStatus, Severity, VulnerabilityType,
+        Finding, Severity, VulnerabilityType,
     )
     from agent.integrations.fix_generator import generate_fix
 
@@ -276,10 +274,10 @@ def test_fix_generator_patches_weak_hash(vulnerable_project):
 def test_pr_engine_applies_fix_to_local_repo(vulnerable_project):
     """PR engine must successfully apply a fix to the local git repo."""
     from agent.scanner.models import (
-        Finding, FindingStatus, Severity, ScanResult, ScanMode, ScanStatus, VulnerabilityType
+        Finding, Severity, VulnerabilityType
     )
     from agent.integrations.fix_generator import generate_fix
-    from agent.pr_engine import PREngine, _apply_patch_locally
+    from agent.pr_engine import _apply_patch_locally
 
     # Create a finding that exactly matches code in the vulnerable project
     target_code = 'query = "SELECT * FROM users WHERE name = \'" + username + "\'"'

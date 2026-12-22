@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 import logging
 import urllib.request
-from typing import Any
 
-from agent.scanner.models import Finding, ScanResult, Severity
+from agent.scanner.models import Finding, ScanResult
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +67,11 @@ class WhatsAppChannel:
         }
 
         lines = [
-            f"🔒 *Zerra Security Report*",
-            f"",
+            "🔒 *Zerra Security Report*",
+            "",
             f"📦 Repo: {repo_name}",
             f"📊 Grade: *{grade}*",
-            f"",
+            "",
             f"🔴 Critical: {scan_result.critical_count}",
             f"🟠 High: {scan_result.high_count}",
             f"🟡 Medium: {scan_result.medium_count}",
@@ -80,32 +79,16 @@ class WhatsAppChannel:
         ]
 
         if findings:
-            lines.append(f"\n📋 *Top Findings:*")
+            lines.append("\n📋 *Top Findings:*")
             for f in sorted(findings, key=lambda x: x.severity.rank)[:5]:
                 emoji = severity_emojis.get(f.severity.value, "❓")
                 lines.append(f"{emoji} {f.title}")
                 if f.file_path:
                     lines.append(f"   ↳ {f.file_path}:{f.line_start}")
 
-        lines.append(f"\n_Sent by Zerra Security Scanner_")
+        lines.append("\n_Sent by Zerra Security Scanner_")
 
         self._send_message("\n".join(lines))
-
-    def send_finding_alert(self, finding: Finding, repo_name: str = "") -> None:
-        """Send a critical finding alert."""
-        emoji = {"critical": "🔴", "high": "🟠"}.get(finding.severity.value, "⚠️")
-
-        message = (
-            f"{emoji} *SECURITY ALERT*\n\n"
-            f"*{finding.severity.value.upper()}*: {finding.title}\n"
-            f"📦 Repo: {repo_name}\n"
-            f"📄 File: {finding.file_path or 'N/A'}\n"
-            f"🔗 CWE: {finding.cwe_id or 'N/A'}\n\n"
-            f"{finding.description[:300]}\n\n"
-            f"_Zerra Security Scanner_"
-        )
-
-        self._send_message(message)
 
     def send_test(self) -> None:
         """Send a test message."""

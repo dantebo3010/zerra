@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
 from agent.contracts import RiskCard
-from agent.llm import OllamaClient, OllamaUnavailable, redact
+from agent.llm import OllamaClient, OllamaUnavailable
 
 
 class Investigation(BaseModel):

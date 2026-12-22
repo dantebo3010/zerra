@@ -7,9 +7,9 @@ routing (e.g. only CRITICAL goes to WhatsApp, everything to Discord).
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
-from agent.scanner.models import Finding, ScanResult, Severity
+from agent.scanner.models import ScanResult, Severity
 
 logger = logging.getLogger(__name__)
 
@@ -172,24 +172,6 @@ class NotificationDispatcher:
             except Exception as exc:
                 results[channel_name] = False
                 logger.error("Failed to send to %s: %s", channel_name, exc)
-
-        return results
-
-    def notify_finding(self, finding: Finding, repo_name: str = "") -> dict[str, bool]:
-        """Send a single high-priority finding alert."""
-        results: dict[str, bool] = {}
-
-        for channel_name, channel in self._channels:
-            min_sev = self._min_severity_for(channel_name)
-            if not _severity_meets_threshold(finding.severity, min_sev):
-                continue
-
-            try:
-                channel.send_finding_alert(finding, repo_name)
-                results[channel_name] = True
-            except Exception as exc:
-                results[channel_name] = False
-                logger.error("Failed to send finding to %s: %s", channel_name, exc)
 
         return results
 
