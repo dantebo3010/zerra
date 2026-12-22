@@ -97,8 +97,7 @@ rules:
     title: "Unsafe YAML Loading"
     description: "yaml.load() without Loader=SafeLoader can execute arbitrary Python objects."
     severity: high
-    pattern: 'yaml\.\s*load\s*\([^)]*(?<!Loader\s*=\s*SafeLoader)\)'
-    negative_pattern: 'yaml\.safe_load'
+    pattern: 'yaml\.\s*load(?:_all)?\s*\((?!.*Safe)'
     languages: [python]
     cwe_id: "CWE-502"
     fix_hint: "Use yaml.safe_load() or yaml.load(data, Loader=yaml.SafeLoader)."
@@ -180,3 +179,14 @@ rules:
     cwe_id: "CWE-95"
     fix_hint: "Avoid exec(). Use structured data and function dispatch instead."
     confidence: 0.65
+
+  - id: zerra/python/sql-injection-built-query
+    title: "SQL Query Built From Variables"
+    description: "A SQL statement is assembled by joining strings, so a value can change the query's meaning."
+    severity: high
+    pattern: '=\s*(?:f["\x27](?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*\{|["\x27](?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*["\x27]\s*(?:\+|%)\s*\(?\w)'
+    languages: [python]
+    cwe_id: "CWE-89"
+    owasp_category: "A03:2021 Injection"
+    fix_hint: "Keep the query constant and pass values as execute() parameters."
+    confidence: 0.75

@@ -152,3 +152,25 @@ rules:
     cwe_id: "CWE-338"
     fix_hint: "Use crypto.randomBytes() or crypto.getRandomValues() for security-sensitive random values."
     confidence: 0.4
+
+  - id: zerra/js/sql-injection-built-query
+    title: "SQL Query Built From Variables"
+    description: "A SQL statement is assembled from variables, so a value can change the query's meaning."
+    severity: high
+    pattern: '=\s*(?:`(?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*\$\{|["\x27](?:SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s.+\sSET|DELETE\s+FROM)\s.*["\x27]\s*\+\s*\w)'
+    languages: [javascript, typescript]
+    cwe_id: "CWE-89"
+    owasp_category: "A03:2021 Injection"
+    fix_hint: "Use placeholders and pass values as a separate array."
+    confidence: 0.75
+
+  - id: zerra/js/weak-hash
+    title: "Weak Hash Function"
+    description: "MD5 and SHA-1 are broken: attackers can create collisions."
+    severity: medium
+    pattern: 'createHash\s*\(\s*["\x27`](?:md5|sha1)["\x27`]'
+    languages: [javascript, typescript]
+    cwe_id: "CWE-328"
+    owasp_category: "A02:2021 Cryptographic Failures"
+    fix_hint: "Use sha256, or a password hash such as argon2 for passwords."
+    confidence: 0.85

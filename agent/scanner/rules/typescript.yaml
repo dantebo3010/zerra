@@ -98,7 +98,7 @@ rules:
     description: Hardcoded fallback secret in process.env OR pattern defeats the purpose of environment variables.
     severity: high
     languages: [typescript]
-    pattern: 'process\.env\.\w+\s*\|\|\s*[''"][^''"]{8,}[''"]'
+    pattern: 'process\.env\.\w*(?:SECRET|KEY|TOKEN|PASS)\w*\s*(?:\|\||\?\?)\s*[''"][^''"]{8,}[''"]'
     cwe_id: "CWE-798"
     fix_hint: "Throw an error if the environment variable is missing rather than falling back to a hardcoded value."
     confidence: 0.75

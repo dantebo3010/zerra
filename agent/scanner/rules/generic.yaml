@@ -1,24 +1,25 @@
 rules:
   # ─── Misconfiguration ─────────────────────────────
   - id: zerra/generic/dockerfile-root
+    type: misconfig
     title: "Container Running as Root"
     description: "Dockerfile does not specify a non-root USER. Containers running as root increase blast radius."
     severity: medium
     pattern: '^FROM\s+'
-    negative_pattern: '^\s*USER\s+\S+'
+    negative_pattern: '^\s*USER\s+(?!root\b|0\b)\S+'
+    once: true
     languages: [docker]
-    file_patterns: ["Dockerfile", "*.dockerfile"]
     cwe_id: "CWE-250"
     fix_hint: "Add 'USER nonroot' after installing dependencies."
     confidence: 0.5
 
   - id: zerra/generic/dockerfile-latest
+    type: misconfig
     title: "Docker Image Using :latest Tag"
     description: "Using :latest tag makes builds non-reproducible. Pin to a specific version."
     severity: low
     pattern: 'FROM\s+\S+:latest'
     languages: [docker]
-    file_patterns: ["Dockerfile", "*.dockerfile"]
     cwe_id: "CWE-1104"
     fix_hint: "Pin the base image to a specific version tag."
     confidence: 0.7
@@ -60,6 +61,7 @@ rules:
 
   # ─── Terraform / IaC ──────────────────────────────
   - id: zerra/generic/terraform-public-sg
+    type: misconfig
     title: "Security Group Open to 0.0.0.0/0"
     description: "AWS security group allows unrestricted inbound access."
     severity: high
@@ -70,6 +72,7 @@ rules:
     confidence: 0.85
 
   - id: zerra/generic/terraform-public-s3
+    type: misconfig
     title: "S3 Bucket Publicly Accessible"
     description: "S3 bucket ACL set to public-read or public-read-write."
     severity: critical
@@ -89,3 +92,79 @@ rules:
     cwe_id: "CWE-494"
     fix_hint: "Download the script first, verify its checksum, then execute."
     confidence: 0.8
+
+  - id: zerra/generic/dockerfile-secret
+    type: misconfig
+    title: "Secret Stored in Docker Image"
+    description: "Values set with ENV or ARG stay readable in the image history."
+    severity: high
+    pattern: '^\s*(?:ENV|ARG)\s+\w*(?:TOKEN|SECRET|PASSWORD|API_?KEY)\w*[= ]\s*["\x27]?(?!\$|\s|["\x27]{2})\S+'
+    languages: [docker]
+    cwe_id: "CWE-538"
+    owasp_category: "A05:2021 Security Misconfiguration"
+    fix_hint: "Use a build secret mount, or pass the value when the container starts."
+    confidence: 0.85
+
+  # ─── Compose / Kubernetes ─────────────────────────
+  - id: zerra/generic/privileged-container
+    type: misconfig
+    title: "Privileged Container"
+    description: "A privileged container has nearly full control of its host."
+    severity: high
+    pattern: '^\s*-?\s*["\x27]?privileged["\x27]?\s*:\s*true\b'
+    languages: [yaml]
+    cwe_id: "CWE-250"
+    owasp_category: "A05:2021 Security Misconfiguration"
+    fix_hint: "Remove privileged mode and add only the capabilities you need."
+    confidence: 0.9
+
+  - id: zerra/generic/docker-socket-mount
+    type: misconfig
+    title: "Docker Socket Mounted Into Container"
+    description: "Anything that can use the Docker socket can take over the host, even when it is mounted read-only."
+    severity: high
+    pattern: '/var/run/docker\.sock'
+    languages: [yaml]
+    cwe_id: "CWE-250"
+    owasp_category: "A05:2021 Security Misconfiguration"
+    fix_hint: "Remove the mount, or use a rootless daemon or a restricted socket proxy."
+    confidence: 0.9
+
+  - id: zerra/generic/open-ingress
+    type: misconfig
+    title: "Network Rule Open to the Internet"
+    description: "The rule accepts traffic from every address."
+    severity: medium
+    pattern: '^\s*-?\s*(?:cidr\w*|sourceRange\w*|source_ranges?)\s*:\s*["\x27\[]*0\.0\.0\.0/0'
+    languages: [yaml]
+    cwe_id: "CWE-284"
+    owasp_category: "A05:2021 Security Misconfiguration"
+    fix_hint: "Limit the rule to the address ranges that need access."
+    confidence: 0.75
+
+  # ─── GitHub Actions ───────────────────────────────
+  - id: zerra/generic/actions-script-injection
+    type: misconfig
+    title: "Script Injection in GitHub Actions"
+    description: "Text written by anyone who opens an issue or pull request can reach a shell command."
+    severity: high
+    pattern: '^\s*(?:-\s*)?(?:run:\s*)?(?!\s*\w+:\s*\$\{\{).*\$\{\{\s*github\.(?:head_ref|event\.(?:issue|pull_request|comment|review|discussion)\.(?:title|body|head\.ref))'
+    languages: [yaml]
+    file_patterns: ["**/.github/workflows/*", ".github/workflows/*"]
+    cwe_id: "CWE-94"
+    owasp_category: "A03:2021 Injection"
+    fix_hint: "Put the value in an env variable and use the quoted variable in the script."
+    confidence: 0.7
+
+  - id: zerra/generic/actions-pull-request-target
+    type: misconfig
+    title: "Workflow Uses pull_request_target"
+    description: "This trigger gives pull requests from forks access to secrets. It is unsafe if the job checks out their code."
+    severity: medium
+    pattern: '^\s*-?\s*pull_request_target\s*:?\s*$'
+    languages: [yaml]
+    file_patterns: ["**/.github/workflows/*", ".github/workflows/*"]
+    cwe_id: "CWE-829"
+    owasp_category: "A08:2021 Software and Data Integrity Failures"
+    fix_hint: "Use pull_request, or make sure the job never runs code from the pull request."
+    confidence: 0.6

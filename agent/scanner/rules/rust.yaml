@@ -2,7 +2,7 @@ rules:
   # ── Unsafe Memory / Unsound Code ──────────────────────────────────────
   - id: rust-unsafe-block
     title: Unsafe Block Usage (Rust)
-    description: 'unsafe' blocks bypass Rust memory safety guarantees. Audit carefully for use-after-free, buffer overflows, and data races.
+    description: "'unsafe' blocks bypass Rust memory safety guarantees. Audit carefully for use-after-free, buffer overflows, and data races."
     severity: medium
     languages: [rust]
     pattern: '\bunsafe\s*\{'
@@ -20,18 +20,18 @@ rules:
     confidence: 0.65
 
   # ── Command Injection ──────────────────────────────────────────────────
-  - id: rust-command-from-user-input
-    title: Command Injection via std::process::Command (Rust)
-    description: Building shell commands with user-supplied data enables OS command injection.
-    severity: high
+  - id: rust-command-shell-injection
     languages: [rust]
-    pattern: 'Command::new\s*\([^)]*\)\s*\.\s*arg\s*\('
+    title: "Shell Command Built From Variables"
+    description: "A formatted string is passed to a shell, so characters in it can start other commands."
+    severity: high
+    pattern: '\.arg\s*\(\s*&?\s*format!\s*\(.*\{'
+    file_patterns: []
     cwe_id: "CWE-78"
     owasp_category: "A03:2021 Injection"
-    confidence: 0.70
-    fix_hint: "Validate and whitelist all user inputs before passing to Command. Prefer structured API calls over shell commands."
+    fix_hint: "Run the program directly with Command::new and pass each value with its own .arg()."
+    confidence: 0.5
 
-  # ── SQL Injection ──────────────────────────────────────────────────────
   - id: rust-sql-string-format
     title: SQL Injection via format! macro (Rust)
     description: Building SQL queries with format! and user input enables SQL injection.
@@ -66,30 +66,12 @@ rules:
   # ── Cryptography ────────────────────────────────────────────────────────
   - id: rust-weak-rand
     title: Weak Random Number Generator (Rust)
-    description: rand::thread_rng is suitable for general use but not for cryptographic secrets. Use rand::rngs::OsRng.
+    description: This random number generator is fast but predictable, so its output must not be used for tokens, keys or passwords.
     severity: low
     languages: [rust]
-    pattern: 'thread_rng\s*\(\s*\)'
+    pattern: '\b(?:SmallRng|StepRng|Pcg32|Pcg64|XorShiftRng)\b'
     cwe_id: "CWE-338"
-    fix_hint: "For cryptographic randomness, use rand::rngs::OsRng or the getrandom crate."
+    fix_hint: "Use rand::rngs::OsRng, rand::rng() or the getrandom crate for anything secret."
     confidence: 0.55
 
   # ── Panic / DoS ─────────────────────────────────────────────────────────
-  - id: rust-unwrap-in-production
-    title: Unwrap() May Panic in Production (Rust)
-    description: .unwrap() will panic on None/Err, potentially crashing the service. Use proper error handling.
-    severity: low
-    languages: [rust]
-    pattern: '\.unwrap\s*\(\s*\)'
-    cwe_id: "CWE-248"
-    confidence: 0.50
-    fix_hint: "Replace .unwrap() with ? operator, .unwrap_or_else(), or match-based error handling."
-
-  - id: rust-expect-in-production
-    title: expect() May Panic in Production (Rust)
-    description: .expect() will panic on failure. Handle errors gracefully in production code.
-    severity: info
-    languages: [rust]
-    pattern: '\.expect\s*\(\s*"[^"]*"\s*\)'
-    cwe_id: "CWE-248"
-    confidence: 0.45

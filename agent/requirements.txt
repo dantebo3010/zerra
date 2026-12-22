@@ -16,6 +16,7 @@ aiohttp>=3.9.0
 
 # ── Config / YAML ────────────────────────────────────────
 PyYAML>=6.0.3
+pathspec>=1.0.0         # .zerraignore matching
 python-dotenv>=1.0.0
 
 # ── Security / Crypto ─────────────────────────────────────
