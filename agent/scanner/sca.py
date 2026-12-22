@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from agent.scanner.files import ProjectFiles, collect_files
+from agent.scanner.files import ProjectFiles, collect_files, read_source
 from agent.scanner.manifests import Dependency, collect_dependencies
 from agent.scanner.models import Finding, Severity, VulnerabilityType
 
@@ -217,7 +217,7 @@ def _imported(project: ProjectFiles, names: dict[str, set[str]]) -> set[tuple[st
             try:
                 if path.stat().st_size > 500 * 1024:
                     continue
-                modules = pattern.findall(path.read_text(encoding="utf-8", errors="ignore"))
+                modules = pattern.findall(read_source(path))
             except OSError:
                 continue
             for module in modules:

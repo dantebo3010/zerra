@@ -348,3 +348,14 @@ def test_unquoted_values_in_env_files(tmp_path, line, found):
     findings = scan(write(tmp_path, {".env": line + "\n"})).findings
     assert bool(findings) is found
     assert all(value not in finding.code_snippet for finding in findings for value in (AWS_KEY, GENERATED))
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_files_saved_by_windows_tools_are_read(tmp_path, encoding):
+    (tmp_path / "requirements.txt").write_text("django==4.2.0\r\nflask==3.0.0\r\n", encoding=encoding, newline="")
+    (tmp_path / "a.py").write_text("eval(x)\r\n", encoding=encoding, newline="")
+    (tmp_path / "skipped.py").write_text("eval(x)\r\n", encoding=encoding, newline="")
+    (tmp_path / ".zerraignore").write_text("skipped.py\r\n", encoding=encoding, newline="")
+    dependencies, warnings = collect_dependencies(collect_files(tmp_path))
+    assert [item.name for item in dependencies] == ["django", "flask"] and not warnings
+    assert {finding.file_path for finding in scan(tmp_path).findings} == {"a.py"}

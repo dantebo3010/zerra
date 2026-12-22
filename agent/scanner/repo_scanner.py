@@ -17,7 +17,7 @@ from typing import Any
 
 from agent.integrations.fix_generator import generate_fix
 from agent.integrations.git_auth import run_git
-from agent.scanner.files import ProjectFiles, collect_files
+from agent.scanner.files import ProjectFiles, collect_files, read_source
 from agent.scanner.languages import detect_languages
 from agent.scanner.manifests import is_manifest
 from agent.scanner.models import Finding, ScanConfig, ScanMode, ScanResult, ScanStatus, VulnerabilityType
@@ -147,7 +147,7 @@ class RepoScanner:
             name = finding.file_path or ""
             if name not in cache:
                 try:
-                    cache[name] = (project.root / name).read_text(encoding="utf-8", errors="ignore")
+                    cache[name] = read_source(project.root / name)
                 except OSError:
                     cache[name] = ""
             finding.fix_suggestion = generate_fix(finding, cache[name])

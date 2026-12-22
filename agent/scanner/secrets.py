@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agent.scanner.files import collect_files
+from agent.scanner.files import collect_files, read_source
 from agent.scanner.models import Finding, Severity, VulnerabilityType
 
 
@@ -296,7 +296,7 @@ def scan_file_for_secrets(
     try:
         if file_path.stat().st_size > max_file_size_kb * 1024:
             return []
-        content = file_path.read_text(encoding="utf-8", errors="ignore")
+        content = read_source(file_path)
     except OSError:
         return []
 
