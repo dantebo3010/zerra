@@ -3,7 +3,7 @@
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from agent.core.scanning import execute_scan
 from agent.core.state import get_notifier
@@ -66,13 +66,15 @@ def export_scan_sbom(scan_id: str):
 
 
 class DismissRequest(BaseModel):
-    reason: str = Field("", max_length=500)
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    reason: str = Field(min_length=10, max_length=500)
 
 
 @router.post("/v1/findings/{finding_id}/dismiss")
-def dismiss_finding(finding_id: str, body: DismissRequest | None = None):
+def dismiss_finding(finding_id: str, body: DismissRequest):
     """Mark a finding as a false positive, here and in later scans of this repository."""
-    finding = get_db().set_dismissed(finding_id, True, body.reason if body else "")
+    finding = get_db().set_dismissed(finding_id, True, body.reason)
     if finding is None:
         raise HTTPException(status_code=404, detail="Finding not found")
     return finding

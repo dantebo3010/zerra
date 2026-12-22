@@ -67,13 +67,19 @@ function Actions({ finding, onChange }: { finding: Finding; onChange: () => void
         )}
         <input
           aria-label="Reason for dismissing"
-          placeholder="Reason (optional)"
-          className="field w-52"
+          placeholder="Why is this not a problem?"
+          className="field w-64"
           value={reason}
           maxLength={500}
           onChange={(event) => setReason(event.target.value)}
         />
-        <button type="button" className="button" disabled={!!busy} onClick={() => setDismissed(true)}>
+        <button
+          type="button"
+          className="button"
+          disabled={!!busy || reason.trim().length < 10}
+          title="Give a reason of at least 10 characters"
+          onClick={() => setDismissed(true)}
+        >
           Dismiss finding
         </button>
       </div>
@@ -110,7 +116,7 @@ export function FindingList({ findings, onChange }: { findings: Finding[]; onCha
     (finding) =>
       (status === "dismissed") === isDismissed(finding) &&
       (!kind || finding.vulnerability_type === kind) &&
-      `${finding.title} ${finding.file_path} ${finding.cwe_id} ${finding.repo_url}`
+      `${finding.title} ${finding.file_path} ${finding.cwe_id} ${finding.rule_id} ${finding.repo_url}`
         .toLowerCase()
         .includes(text.trim().toLowerCase()),
   );
@@ -161,7 +167,7 @@ export function FindingList({ findings, onChange }: { findings: Finding[]; onCha
         <input
           type="search"
           aria-label="Search findings"
-          placeholder="Search by title, file or CWE"
+          placeholder="Search by title, file, rule or CWE"
           className="field w-64"
           value={text}
           onChange={(event) => setText(event.target.value)}
