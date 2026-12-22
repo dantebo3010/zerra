@@ -29,6 +29,7 @@ from typing import Optional
 from agent.scanner.models import Finding, FixSuggestion, ScanResult, Severity, VulnerabilityType
 from agent.integrations.fix_generator import generate_fix
 from agent.integrations.github_client import GitHubClient
+from agent.integrations.patching import PatchError, apply_fix_to_text
 
 logger = logging.getLogger(__name__)
 
@@ -107,33 +108,20 @@ def _run(cmd: list[str], cwd: str | Path, timeout: int = 60) -> subprocess.Compl
 
 
 def _apply_patch_locally(repo_path: Path, fix: FixSuggestion) -> tuple[bool, str]:
-    """Apply a code fix to a file inside the repo using exact-match replacement.
-
-    Safety contract: raises ValueError (instead of silently modifying the wrong
-    occurrence) if the original snippet appears more than once in the file.
-    Returns (success, error_message).
-    """
-    target = repo_path / fix.file_path
-    if not target.exists():
+    """Apply a fix to a file inside the repo. Returns (success, error_message)."""
+    root = repo_path.resolve()
+    target = (root / fix.file_path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
         return False, f"File not found: {fix.file_path}"
-
     try:
-        content = target.read_text(encoding="utf-8", errors="replace")
-        if not fix.original_code:
-            return False, "No original_code snippet provided — cannot apply fix"
-        occurrences = content.count(fix.original_code)
-        if occurrences == 0:
-            return False, f"Original code snippet not found verbatim in {fix.file_path}"
-        if occurrences > 1:
-            return False, (
-                f"Original code snippet appears {occurrences} times in {fix.file_path}; "
-                "refusing to apply to avoid corrupting the wrong occurrence"
-            )
-        new_content = content.replace(fix.original_code, fix.fixed_code, 1)
-        target.write_text(new_content, encoding="utf-8")
-        return True, ""
-    except Exception as exc:
+        # newline="" keeps the file's own line endings.
+        with target.open(encoding="utf-8", newline="") as handle:
+            patched = apply_fix_to_text(handle.read(), fix)
+        with target.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(patched)
+    except (OSError, UnicodeDecodeError, PatchError) as exc:
         return False, str(exc)
+    return True, ""
 
 
 def _detect_test_command(repo_path: Path) -> list[str] | None:
@@ -441,7 +429,7 @@ class PREngine:
                 continue
 
             fix = generate_fix(finding)
-            if fix and finding.file_path:
+            if fix and fix.auto_applicable:
                 result = self._try_create_pr(finding, fix)
                 if result:
                     report.prs_opened.append(result)
