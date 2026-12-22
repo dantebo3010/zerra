@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from agent.core.scanning import PullRequestRef
 from agent.db.database import get_db
+from agent.integrations.github_app import installation_token
 from agent.integrations.github_client import GitHubClient
 from agent.integrations.webhook_handler import parse_webhook
 from agent.queue import scan_queue
@@ -32,6 +33,7 @@ async def github_webhook(
     request: Request,
     x_github_event: str | None = Header(default=None),
     x_hub_signature_256: str | None = Header(default=None),
+    x_github_delivery: str | None = Header(default=None),
 ):
     """Queue scans for push and pull request events on monitored repositories.
 
@@ -45,6 +47,10 @@ async def github_webhook(
         raise HTTPException(status_code=400, detail="Invalid JSON in webhook body") from error
 
     event_type = x_github_event or "push"
+    # GitHub can send a delivery twice. The first request to store its ID wins.
+    if x_github_delivery and not get_db().add_record_once("webhook_delivery", x_github_delivery):
+        return {"event": event_type, "processed": 0, "results": [], "duplicate": True}
+    installation = (payload.get("installation") or {}).get("id")
     monitored = {_full_name(repo["url"]): repo for repo in get_db().list_repos()}
     results = []
     for event in parse_webhook(event_type, payload):
@@ -56,7 +62,10 @@ async def github_webhook(
             repo["branch"] or (payload.get("repository") or {}).get("default_branch")
         ):
             continue
-        token = repo.get("github_token") or vault.get_github_token(repo["url"])
+        token = (
+            repo.get("github_token") or vault.get_github_token(repo["url"])
+            or await asyncio.to_thread(installation_token, installation)
+        )
         config = ScanConfig(
             repo_url=repo["url"], branch=event.branch, commit_sha=event.commit_sha,
             mode=ScanMode(repo.get("scan_mode") or "standard"), github_token=token,

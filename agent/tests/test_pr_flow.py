@@ -222,3 +222,58 @@ def test_trends_and_exports(repository):
     assert trend[-1]["id"] == result.id and trend[-1]["high_count"] == result.high_count
     assert client.get(f"/v1/scans/{result.id}/sbom").json()["bomFormat"] == "CycloneDX"
     assert client.get(f"/v1/scans/{result.id}/sarif").json()["version"] == "2.1.0"
+
+
+def test_app_token_is_signed_for_github():
+    import base64
+    import json
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    from agent.integrations.github_app import app_jwt, installation_token
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()).decode()
+    signed, _, signature = app_jwt("123", pem.replace("\n", "\\n"), now=1000).rpartition(".")
+    key.public_key().verify(base64.urlsafe_b64decode(signature + "=="), signed.encode(), padding.PKCS1v15(), hashes.SHA256())
+    claims = json.loads(base64.urlsafe_b64decode(signed.split(".")[1] + "=="))
+    assert claims == {"iat": 970, "exp": 1540, "iss": "123"}
+    assert installation_token(5) is None
+
+
+def test_webhook_queues_a_pull_request_once(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+
+    from agent.routers import webhooks
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "hook")
+    queued = []
+
+    async def enqueue(config, repo_id=None, pull_request=None):
+        queued.append((config, pull_request))
+        return type("Job", (), {"id": "job-1"})()
+
+    monkeypatch.setattr(webhooks.scan_queue, "enqueue", enqueue)
+    monkeypatch.setattr(webhooks.GitHubClient, "list_pr_files", lambda *_args: ["app.py"])
+    client = TestClient(app)
+    client.post("/v1/repos", json={"name": "hooked", "url": "https://github.com/o/hooked"})
+    # A deleted fork leaves "repo" null.
+    body = json.dumps({
+        "action": "opened", "repository": {"full_name": "o/hooked", "clone_url": "https://github.com/o/hooked.git"},
+        "pull_request": {"number": 9, "head": {"sha": "a" * 40, "ref": "x", "repo": None}, "base": {"ref": "main"}},
+    }).encode()
+
+    def send(delivery):
+        return client.post("/v1/webhooks/github", content=body, headers={
+            "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": delivery,
+            "X-Hub-Signature-256": "sha256=" + hmac.new(b"hook", body, hashlib.sha256).hexdigest()}).json()
+
+    assert send("d-1")["processed"] == 1
+    assert send("d-1") == {"event": "pull_request", "processed": 0, "results": [], "duplicate": True}
+    config, pull = queued[0]
+    assert (config.branch, config.target_paths, pull.number) == ("refs/pull/9/head", ["app.py"], 9)
+    assert len(queued) == 1

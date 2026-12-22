@@ -423,6 +423,19 @@ class ZerraDatabase:
                 "(SELECT id FROM records WHERE kind = ? ORDER BY created_at DESC LIMIT ?)", (kind, kind, keep),
             )
 
+    def add_record_once(self, kind: str, record_id: str, keep: int = 5000) -> bool:
+        """Claim an ID. Returns False when it was claimed before, even by another thread."""
+        with self._get_conn() as conn:
+            added = conn.execute(
+                "INSERT OR IGNORE INTO records VALUES (?, ?, '{}', ?)",
+                (kind, record_id, datetime.now(timezone.utc).isoformat()),
+            ).rowcount
+            conn.execute(
+                "DELETE FROM records WHERE kind = ? AND id NOT IN "
+                "(SELECT id FROM records WHERE kind = ? ORDER BY created_at DESC LIMIT ?)", (kind, kind, keep),
+            )
+        return added == 1
+
     def load_records(self, kind: str) -> list[dict[str, Any]]:
         """Load every document of a kind, oldest first."""
         with self._get_conn() as conn:
